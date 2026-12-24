@@ -1,0 +1,242 @@
+/*
+Copyright (c) 2026 Ying Liu.
+Organization: State Key Laboratory of Cyberspace Security Defense,Institute of Information Engineering, CAS
+              School of Cyber Security, University of Chinese Academy of Sciences
+File Description: Implements the MLWE-style POLARLAC public-key encryption layer for the reference POLARLAC-256 instance.
+*/
+
+#include <stdint.h>
+#include <string.h>
+
+#include "params.h"
+#include "sample.h"
+#include "ntt.h"
+#include "symmetric.h"
+#include "poly.h"
+#include "pke.h"
+
+#define POLY_NTT_BYTES (RL_KEM_N * sizeof(int16_t))
+
+static inline void poly_zero(polarlac_poly *poly)
+{
+    memset(poly->coeffs, 0, sizeof(poly->coeffs));
+}
+
+static inline int poly_ntt_from(polarlac_poly *dst, const polarlac_poly *src)
+{
+    *dst = *src;
+    return mq_poly_ntt(dst->coeffs);
+}
+
+static inline int polyvec_ntt_from(polarlac_polyvec *dst, const polarlac_polyvec *src)
+{
+    for (int k = 0; k < RL_KEM_K; k++) {
+        if (poly_ntt_from(&dst->vec[k], &src->vec[k]) != 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static inline int poly_accumulate_ntt_product(polarlac_poly *acc, const polarlac_poly *a_ntt, const polarlac_poly *b_ntt)
+{
+    polarlac_poly prod;
+
+    if (mq_poly_pointwise_mul(prod.coeffs, a_ntt->coeffs, b_ntt->coeffs) != 0) {
+        return -1;
+    }
+    for (int i = 0; i < RL_KEM_N; i++) {
+        acc->coeffs[i] = rl_kem_mod_q((int32_t)acc->coeffs[i] + prod.coeffs[i]);
+    }
+    return 0;
+}
+
+static inline int poly_intt_to_coeff(polarlac_poly *poly)
+{
+    return mq_poly_intt(poly->coeffs);
+}
+
+static inline void serialize_polyvec_ntt(uint8_t *dst, polarlac_polyvec *vec)
+{
+    for (int k = 0; k < RL_KEM_K; k++) {
+        for (int i = 0; i < RL_KEM_N; i++)
+            vec->vec[k].coeffs[i] = rl_kem_mod_q(vec->vec[k].coeffs[i]);
+        memcpy(dst + k * POLY_NTT_BYTES, vec->vec[k].coeffs, POLY_NTT_BYTES);
+    }
+}
+
+static inline void deserialize_polyvec_ntt(polarlac_polyvec *vec, const uint8_t *src)
+{
+    for (int k = 0; k < RL_KEM_K; k++) {
+        memcpy(vec->vec[k].coeffs, src + k * POLY_NTT_BYTES, POLY_NTT_BYTES);
+    }
+}
+
+int PKE_KeyGen(uint8_t *pk, uint8_t *sk, const uint8_t *seed)
+{
+    uint8_t expanded[PKE_EXPANDED_SEED_BYTES];
+    uint8_t seed_se[KEM_SEED_LEN_BYTES];
+    polarlac_polymat a_ntt;
+    polarlac_polyvec s;
+    polarlac_polyvec e;
+    polarlac_polyvec s_ntt;
+    polarlac_polyvec e_ntt;
+    polarlac_polyvec b_ntt;
+    uint8_t nonce = 0;
+
+    if (pk == NULL || sk == NULL || seed == NULL) {
+        return -1;
+    }
+
+    if (bit_xof(PKE_EXPANDED_SEED_BYTES * 8ULL, seed, KEM_SEED_LEN_BYTES * 8ULL, expanded) != 0) {
+        return -1;
+    }
+    memcpy(pk, expanded, PK_SEED_LEN_BYTES);
+    memcpy(seed_se, expanded + PK_SEED_LEN_BYTES, KEM_SEED_LEN_BYTES);
+
+    if (poly_generate_uniformQ(&a_ntt, pk, 0) != 0) {
+        return -1;
+    }
+
+    for (;;) {
+        if (sample_polyvec_pair(&s, &e, seed_se, &nonce) != 0) {
+            return -1;
+        }
+        if (polyvec_ntt_from(&s_ntt, &s) != 0 || polyvec_ntt_from(&e_ntt, &e) != 0) {
+            return -1;
+        }
+
+        for (int i = 0; i < RL_KEM_K; i++) {
+            poly_zero(&b_ntt.vec[i]);
+            for (int j = 0; j < RL_KEM_K; j++) {
+                if (poly_accumulate_ntt_product(&b_ntt.vec[i], &a_ntt.row[i].vec[j], &s_ntt.vec[j]) != 0) {
+                    return -1;
+                }
+            }
+            for (int t = 0; t < RL_KEM_N; t++) {
+                b_ntt.vec[i].coeffs[t] = rl_kem_mod_q((int32_t)b_ntt.vec[i].coeffs[t] + e_ntt.vec[i].coeffs[t]);
+            }
+        }
+
+        if (polyvec_compress(pk + PK_SEED_LEN_BYTES, &b_ntt) == 0) {
+            serialize_polyvec_ntt(sk, &s_ntt);
+            return 0;
+        }
+        /* All 64 distinct four-nonce batches have been tried. */
+        if (nonce == 0)
+            return -1;
+    }
+}
+
+int PKE_Encrypt(uint8_t *c, const uint8_t *pk, const uint8_t *m, const uint8_t *seed)
+{
+    uint8_t com_c2[RL_KEM_Lv];
+    uint8_t hatm[RL_KEM_Lv];
+    polarlac_polymat a_t_ntt;
+    polarlac_polyvec b_ntt;
+    polarlac_polyvec r;
+    polarlac_polyvec r_ntt;
+    polarlac_polyvec e1;
+    polarlac_poly e2;
+    polarlac_polyvec u;
+    polarlac_poly v;
+    uint8_t nonce = 0;
+
+    if (c == NULL || pk == NULL || m == NULL || seed == NULL) {
+        return -1;
+    }
+
+    polyvec_decompress(&b_ntt, pk + PK_SEED_LEN_BYTES);
+    if (poly_generate_uniformQ(&a_t_ntt, pk, 1) != 0) {
+        return -1;
+    }
+    Encode_m(hatm, (uint8_t *)m);
+
+    if (sample_polyvec_pair(&r, &e1, seed, &nonce) != 0) {
+        return -1;
+    }
+    if (poly_generate_tenary(e2.coeffs, seed, nonce) != 0) {
+        return -1;
+    }
+    if (polyvec_ntt_from(&r_ntt, &r) != 0) {
+        return -1;
+    }
+
+    for (int i = 0; i < RL_KEM_K; i++) {
+        poly_zero(&u.vec[i]);
+        for (int j = 0; j < RL_KEM_K; j++) {
+            if (poly_accumulate_ntt_product(&u.vec[i], &a_t_ntt.row[i].vec[j], &r_ntt.vec[j]) != 0) {
+                return -1;
+            }
+        }
+        if (poly_intt_to_coeff(&u.vec[i]) != 0) {
+            return -1;
+        }
+        for (int t = 0; t < RL_KEM_N; t++) {
+            u.vec[i].coeffs[t] = rl_kem_mod_q((int32_t)u.vec[i].coeffs[t] + e1.vec[i].coeffs[t]);
+        }
+    }
+
+    poly_zero(&v);
+    for (int i = 0; i < RL_KEM_K; i++) {
+        if (poly_accumulate_ntt_product(&v, &b_ntt.vec[i], &r_ntt.vec[i]) != 0) {
+            return -1;
+        }
+    }
+    if (poly_intt_to_coeff(&v) != 0) {
+        return -1;
+    }
+    for (int i = 0; i < RL_KEM_N; i++) {
+        v.coeffs[i] = rl_kem_mod_q((int32_t)v.coeffs[i] + e2.coeffs[i]);
+    }
+    for (int i = 0; i < RL_KEM_Lv; i++) {
+
+        v.coeffs[i] = v.coeffs[i] + (MESSAGE_EMBED * (int16_t)hatm[i]) - RL_KEM_Q;
+        v.coeffs[i] += (v.coeffs[i] >> 15) & RL_KEM_Q;
+    }
+
+    polyvec_byte_compress(c, &u);
+    poly_compress_c2(com_c2, v.coeffs, D_C2_BITS);
+    pack_c2_dbit(c + C1_LEN_BYTES, com_c2);
+    return 0;
+}
+
+int PKE_Decrypt(uint8_t *m, const uint8_t *c, const uint8_t *sk)
+{
+    polarlac_polyvec u;
+    polarlac_polyvec s_ntt;
+    polarlac_poly u_i_ntt;
+    polarlac_poly su;
+    polarlac_poly v;
+    int16_t hatm[RL_KEM_Lv];
+    uint8_t com_c2[RL_KEM_Lv];
+
+    if (m == NULL || c == NULL || sk == NULL) {
+        return -1;
+    }
+
+    polyvec_byte_decompress(&u, c);
+    unpack_c2_dbit(com_c2, c + C1_LEN_BYTES);
+    poly_decompress_c2(v.coeffs, com_c2, D_C2_BITS);
+    deserialize_polyvec_ntt(&s_ntt, sk);
+
+    poly_zero(&su);
+    for (int i = 0; i < RL_KEM_K; i++) {
+        if (poly_ntt_from(&u_i_ntt, &u.vec[i]) != 0 ||
+            poly_accumulate_ntt_product(&su, &u_i_ntt, &s_ntt.vec[i]) != 0) {
+            return -1;
+        }
+    }
+    if (poly_intt_to_coeff(&su) != 0) {
+        return -1;
+    }
+
+    for (int i = 0; i < RL_KEM_Lv; i++) {
+        su.coeffs[i] += (su.coeffs[i] >> 15) & RL_KEM_Q;
+        hatm[i] = v.coeffs[i] - su.coeffs[i];
+        hatm[i] += (hatm[i] >> 15) & RL_KEM_Q;
+    }
+
+    Decode_m(m, hatm);
+    return 0;
+}

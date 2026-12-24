@@ -1,0 +1,49 @@
+/*
+Copyright (c) 2026 Yu Zhang.
+Organization: State Key Laboratory of Cyberspace Security Defense,Institute of Information Engineering, CAS
+              School of Cyber Security, University of Chinese Academy of Sciences
+File Description: Declares polynomial sampling routines for the reference POLARLAC-Light instance.
+*/
+
+#ifndef SAMPLE_H
+#define SAMPLE_H
+
+#include <stdint.h>
+#include "params.h"
+#include "poly.h"
+#define POLARLAC_TERNARY_XOF_BYTES (6 * RL_KEM_N_LEN_BYTES)
+
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+
+    /// @brief Decode exactly POLARLAC_TERNARY_XOF_BYTES into RL_KEM_N coefficients.
+    void poly_decode_tenary_bytes(int16_t *a, const uint8_t *buf);
+
+    /// @brief Fill first, then second, advancing one nonce per polynomial.
+    /// @return 0 on success, nonzero on XOF error. Discard outputs on error.
+    int sample_polyvec_pair(polarlac_polyvec *first, polarlac_polyvec *second,
+                             const uint8_t *seed, uint8_t *nonce);
+
+    /// @brief Generate a ternary polynomial from an input seed and nonce.
+    /// @param[out] a Base address of output polynomial coefficient array
+    /// @param[in] seed Base address of KEM_SEED_LEN_BYTES input seed byte array
+    /// @param[in] nonce Single-byte nonce used to diversify the pseudoXOF input
+    /// @details For this parameter set, coefficients follow the
+    ///          distribution {-1:5/64, 0:27/32, 1:5/64}.
+    /// @return 0 on success, nonzero on XOF error. Discard outputs on error.
+    int poly_generate_tenary(int16_t *a, const uint8_t *seed, uint8_t nonce);
+
+    /// @brief Generate the public matrix A, or A^T when transposed is nonzero.
+    /// @param[out] a Base address of output polynomial matrix
+    /// @param[in] seed Base address of PK_SEED_LEN_BYTES input seed byte array
+    /// @param[in] transposed Nonzero to generate the transposed matrix A^T
+    /* Format v2: stream residues fill F slots consecutively; no C -> F conversion. */
+/// @return 0 on success, nonzero on XOF error. Discard outputs on error.
+int poly_generate_uniformQ(polarlac_polymat *a, const uint8_t *seed, int transposed);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
