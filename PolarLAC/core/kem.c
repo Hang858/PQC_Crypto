@@ -9,16 +9,15 @@
 int32_t crypto_kem_keypair(unsigned char *pk, unsigned char *sk)
 {
 	//call the key generation algorithm of pke
-	crypto_encrypt_keypair(pk, sk);
+	if (crypto_encrypt_keypair(pk, sk) != 0) return -1;
 	const polarlac_params_t *p = polarlac_current_params();
 	// random_bytes(sk+SK_PART_LEN+PK_LEN+HASHLEN,MESSAGE_LEN);
-	OP_trng(sk + p->sk_part_len + p->pk_len + HASHLEN, p->message_len);
+	if (OP_trng(sk + p->sk_part_len + p->pk_len + HASHLEN, p->message_len) != OP_SUCCESS) return -1;
 	return 0;
 }
 int32_t crypto_kem_enc( unsigned char *ct, unsigned char *ss, const unsigned char *pk)
 {
-	kem_enc_fo(pk,ss,ct);
-	return 0;
+	return kem_enc_fo(pk,ss,ct);
 }
 int32_t crypto_kem_dec( unsigned char *ss, const unsigned char *ct, const unsigned char *sk)
 {
@@ -50,7 +49,11 @@ int32_t kem_enc_fo(const unsigned char *pk, unsigned char *k, unsigned char *c)
 
 	//generate random message m, stored in buf
 	// random_bytes(buf,MESSAGE_LEN);
-	OP_trng(buf, p->message_len);
+	if (OP_trng(buf, p->message_len) != OP_SUCCESS) {
+		my_free(buf);
+		my_free(seed);
+		return -1;
+	}
 	//compute seed=hash(m|pk), add pk for multi key attack protection
 	memcpy(buf + p->message_len, pk, p->pk_len);
 	// sha3_256(seed,seed_buf,MESSAGE_LEN+SEED_LEN);

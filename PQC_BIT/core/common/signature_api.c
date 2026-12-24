@@ -13,7 +13,11 @@ other purposes.
 
 #include "SIG_AlgorithmInstance.h"
 #include "params.h"
+#ifdef BIT_LEGACY_DIRECT
 #include "sign.h"
+#else
+#include "../direct/bit_core_api.h"
+#endif
 
 unsigned long long sig_get_pk_len_bytes(void)
 {

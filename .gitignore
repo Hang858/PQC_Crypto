@@ -31,3 +31,26 @@ test/FRODOKEM/PQC_FRODOKEM/doc/
 
 # BiT 原始发布目录，仅保留本地对照
 /local-reference/
+
+# 排除本地技术报告、表格、归档包与历史测试日志/结果
+*.docx
+*.xlsx
+*.zip
+*.log
+__pycache__/
+*.pyc
+/docs/figures/
+/docs/superpowers/plans/2026-11-08-intel-validation.md
+/docs/superpowers/specs/2026-11-08-intel-validation.md
+/test/intel-results/
+/tools/intel_validation/
+PQC_BIT/platform/scm605/test/results/
+PQC_ML-DSA/doc/
+PQC_ML-KEM/doc/
+*性能数据.txt
+
+# 复用仓库已有 PolarLAC/platform/ts300v/smartchip_sdk，不重复提交各算法副本
+PQC_BIT/platform/ts300v/smartchip_sdk/
+PQC_ML-DSA/platform/ts300v/smartchip_sdk/
+PQC_ML-KEM/platform/ts300v/smartchip_sdk/
+PQC_SCLOUDPLUS/platform/ts300/smartchip_sdk/

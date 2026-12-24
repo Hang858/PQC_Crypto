@@ -50,11 +50,11 @@ with tempfile.TemporaryDirectory(prefix="bit128-comparison-") as tmp:
     run([args.cc, *flags, "-DBIT_IMPL_AVX=0", "-DBIT_BENCH_BASELINE=1", "-I" + str(ref),
          "-I" + str(common), test / "benchmark.c", *original, "-lm", "-o", baseline])
     # Build fresh objects at the selected level so stale flags cannot bias timing.
-    run(["make", "-C", pc, "BUILD=" + str(tmp / "objects"), "CC=" + args.cc,
+    run(["make", "-C", pc, "PROFILE=legacy", "BUILD=" + str(tmp / "objects"), "CC=" + args.cc,
          "CFLAGS=" + " ".join(flags), "all"])
-    run([args.cc, *flags, "-I" + str(module / "include"), "-DBIT_BENCH_PRODUCTION=1", test / "benchmark.c",
+    run([args.cc, *flags, "-DBIT_LEGACY_DIRECT", "-I" + str(module / "include"), "-DBIT_BENCH_PRODUCTION=1", test / "benchmark.c",
          tmp / "objects/libpqc_bit.a", "-lm", "-o", adapted])
-    run([args.cc, *flags, "-I" + str(module / "include"), "-I" + str(test / "reference"),
+    run([args.cc, *flags, "-DBIT_LEGACY_DIRECT", "-I" + str(module / "include"), "-I" + str(test / "reference"),
          "-I" + str(module / "core/common"), "-I" + str(pc), test / "benchmark.c",
          test / "reference/drng.c", test / "reference/op_trng_kat.c",
          tmp / "objects/libpqc_bit.a", "-lm", "-o", kat_adapted])

@@ -1,26 +1,30 @@
-#include <stdio.h>
-#include <stdlib.h>
-#include <time.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <string.h>
+#include <unistd.h>
 #include "operator_interface.h"
 
- /**
- * @brief 算子4. 硬件随机数生成  (拒绝均匀采样)
- * 内部实现：
- * 调用硬件TRNG模块，生成真随机数作为种子；
- * 基于该种子，生成伪随机数。
- * 
- * @param buffer  输出：存储随机数的缓冲区。
- * @param size    输入：需要获取的随机数长度。
- * @return        0: 成功; -1: 硬件故障/熵源不足。
- * 待定：接口是否直接调用硬件TRNG模块？
- * 待定：试点算法未定
- */
+/* PC reference backend: seed material comes from the operating system CSPRNG. */
 int OP_trng(void *buffer, int size)
 {
-    srand((unsigned int)time(NULL)); // 使用当前时间作为随机数种子
-    unsigned char *buf = (unsigned char *)buffer;
-    for (int i = 0; i < size; i++) {
-        buf[i] = rand() % 256; // 生成0-255之间的随机字节
+    unsigned char *out = (unsigned char *)buffer;
+    size_t done = 0;
+    int fd;
+    if (size < 0 || (buffer == NULL && size != 0)) return OP_FAILURE;
+    if (size == 0) return OP_SUCCESS;
+    fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0) return OP_FAILURE;
+    while (done < (size_t)size) {
+        ssize_t n = read(fd, out + done, (size_t)size - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            close(fd);
+            memset(out, 0, (size_t)size);
+            return OP_FAILURE;
+        }
+        done += (size_t)n;
     }
+    close(fd);
     return OP_SUCCESS;
 }

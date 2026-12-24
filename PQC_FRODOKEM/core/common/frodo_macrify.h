@@ -36,11 +36,11 @@ void frodo_sub(uint16_t *out, const uint16_t *a, const uint16_t *b);
 void frodo_key_encode(uint16_t *out, const uint16_t *in);
 void frodo_key_decode(uint16_t *out, const uint16_t *in);
 
-// Low-memory column-tiled variant: computes one 8-column tile of (s°¡A + e).
-// s:        N_BAR °¡ N matrix (full, native endian)
+// Low-memory column-tiled variant: computes one 8-column tile of (s¬°√ÅA + e).
+// s:        N_BAR ¬°√Å N matrix (full, native endian)
 // seed_A:   seed for A matrix generation (column-block by column-block)
-// col_block: starting column index (0, 8, 16, °≠)
-// out_tile: accumulator (N_BAR °¡ 8), initialized from e_tile by caller
+// col_block: starting column index (0, 8, 16, ¬°¬≠)
+// out_tile: accumulator (N_BAR ¬°√Å 8), initialized from e_tile by caller
 // hash_state: the caller-owned, single active SHAKE128 state
 // discard: caller-owned scratch used only for skipped SHAKE output
 int frodo_mul_add_sa_tile(uint16_t out_tile[8][8],

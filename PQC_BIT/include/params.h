@@ -7,6 +7,10 @@
 #ifndef PARAMS_H
 #define PARAMS_H
 
+#if !defined(BIT_LEGACY_DIRECT)
+#include "bit_direct/params.h"
+#else
+
 #include <stdint.h>
 
 /* Core constants */
@@ -99,5 +103,7 @@
 #if BIT_PUBLICKEYBYTES != 1264 || BIT_SECRETKEYBYTES != 1696 || BIT_SIGNBYTES != 1440
 #error "BiP-128 sizes do not match the parameter set"
 #endif
+
+#endif /* BIT_LEGACY_DIRECT */
 
 #endif

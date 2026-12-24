@@ -1,7 +1,12 @@
 /* TEST ONLY: SM3 Hash_DRBG compatible with the ICCS reference DRNG.
  * Original template copyright ICCS; adaptation routes every hash through OP. */
 #include "drng.h"
+#ifdef BIT_LEGACY_DIRECT
 #include "symmetric.h"
+#else
+#include "../../../../core/direct/ct.h"
+#define bit_secure_zero bit_zeroize
+#endif
 #include "operator_interface.h"
 #include <limits.h>
 #include <stdint.h>

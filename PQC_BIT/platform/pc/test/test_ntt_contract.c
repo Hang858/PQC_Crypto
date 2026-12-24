@@ -11,19 +11,25 @@ void ref_ntt_inverse(int16_t *);
 void ref_ntt_basemul_raw(int16_t *, const int16_t *, const int16_t *);
 void ref_ntt_montgomery_lift(int16_t *);
 static unsigned calls, fail_at;
-int real_OP_ntt256_init(const int32_t *, int32_t, int32_t, int32_t, int32_t, int32_t);
-int real_OP_ntt256(int32_t *, const int32_t *, int);
-int real_OP_intt256(int32_t *, const int32_t *, int);
-int real_OP_cwm(int32_t *, const int32_t *, const int32_t *, int32_t, int32_t, int32_t);
+int real_OP_ntt_init(const op_ntt_cfg_t *);
+int real_OP_ntt_load(uint32_t, const void *);
+int real_OP_ntt_store(void *, uint32_t);
+int real_OP_ntt_op(op_ntt_op_t, uint32_t, uint32_t, uint32_t, int);
+int real_OP_ntt_wait(void);
+void real_OP_ntt_clear(uint32_t);
 static int fail(void) { return ++calls == fail_at; }
-int OP_ntt256_init(const int32_t *w, int32_t c, int32_t q, int32_t iq, int32_t in, int32_t k)
-{ return fail() ? -1 : real_OP_ntt256_init(w, c, q, iq, in, k); }
-int OP_ntt256(int32_t *out, const int32_t *in, int index)
-{ return fail() ? -1 : real_OP_ntt256(out, in, index); }
-int OP_intt256(int32_t *out, const int32_t *in, int index)
-{ return fail() ? -1 : real_OP_intt256(out, in, index); }
-int OP_cwm(int32_t *out, const int32_t *a, const int32_t *b, int32_t n, int32_t q, int32_t k)
-{ return fail() ? -1 : real_OP_cwm(out, a, b, n, q, k); }
+int OP_ntt_init(const op_ntt_cfg_t *cfg)
+{ return fail() ? OP_FAILURE : real_OP_ntt_init(cfg); }
+int OP_ntt_load(uint32_t slot, const void *src)
+{ return fail() ? OP_FAILURE : real_OP_ntt_load(slot, src); }
+int OP_ntt_store(void *dst, uint32_t slot)
+{ return fail() ? OP_FAILURE : real_OP_ntt_store(dst, slot); }
+int OP_ntt_op(op_ntt_op_t op, uint32_t a, uint32_t b, uint32_t res, int async)
+{ return fail() ? OP_FAILURE : real_OP_ntt_op(op, a, b, res, async); }
+int OP_ntt_wait(void)
+{ return fail() ? OP_FAILURE : real_OP_ntt_wait(); }
+void OP_ntt_clear(uint32_t num_slots)
+{ real_OP_ntt_clear(num_slots); }
 #define REQUIRE(c) do { if (!(c)) { fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#c); return 1; } } while (0)
 static uint32_t state = 1234567;
 static uint32_t next(void) { state ^= state << 13; state ^= state >> 17; state ^= state << 5; return state; }
@@ -79,9 +85,12 @@ static int primitives(void)
         REQUIRE(memcmp(values, expected, sizeof(values)) == 0);
     }
     int16_t a[BIT_N] = {1}, b[BIT_N] = {1}, out[BIT_N];
-    for (unsigned f = 1; f <= 2; ++f) {
+    for (unsigned f = 1; f <= 4; ++f) {
         calls = 0; fail_at = f; REQUIRE(ntt_forward(a) != 0);
         calls = 0; fail_at = f; REQUIRE(ntt_inverse(a) != 0);
+        REQUIRE(probe_live() == 0 && probe_dirty() == 0);
+    }
+    for (unsigned f = 1; f <= 5; ++f) {
         calls = 0; fail_at = f; REQUIRE(ntt_basemul_raw(out, a, b) != 0);
         REQUIRE(probe_live() == 0 && probe_dirty() == 0);
     }

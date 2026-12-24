@@ -1,896 +1,376 @@
 #include "encode.h"
-#include "param.h"
-#include <stdlib.h>
+#include "parameters.h"
+#include "malloc.h"
+#include "util.h"
+#include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
-#define COMPLEX_SCALE 4096
+/* Per-level scratch in bddbwn(n): y1[q], y2[q], zin[q], z[q], out1[h] = 6*q Complex.
+ * Sum over n=128..4: 6*(32+16+8+4+2+1) = 378 Complex (3,024 B) + target[64] + lattice[64]. */
+#define BDDBWN_SCRATCH_MAX 384u
 
-Complex complex_add(Complex a, Complex b) {
-	return (Complex){a.real + b.real, a.imag + b.imag};
-}
-Complex complex_sub(Complex a, Complex b) {
-	return (Complex){a.real - b.real, a.imag - b.imag};
-}
-Complex complex_mul(Complex a, Complex b) {
-	return (Complex){
-		(a.real * b.real - a.imag * b.imag) / COMPLEX_SCALE,
-		(a.real * b.imag + a.imag * b.real) / COMPLEX_SCALE
-	};
-}
-
-static int32_t complex_round(int64_t x) {
-	if (x >= 0) {
-		return (int32_t)((x + COMPLEX_SCALE / 2) / COMPLEX_SCALE);
-	}
-	return (int32_t)((x - COMPLEX_SCALE / 2) / COMPLEX_SCALE);
-}
-
-static Complex complex_from_int(int32_t real, int32_t imag) {
-	return (Complex){(int64_t)real * COMPLEX_SCALE, (int64_t)imag * COMPLEX_SCALE};
-}
-
-
-
-
-/**
- * @brief Compute the vector v from the message vector m.
-
- * @param m The input message vector of length µ.
- * @param v The output complex vector of length 16.
- *
- * Algorithm 2: The Labeling Method
- * Input: A message vector m ∈ {0, 1}µ
- * Input: Positive integers n, τ such that n = 2^k ≥ 4, ⌊ k/2 ⌋ ≤ τ , and µ ≤ τn
- − n/4 (k − 1)
- * Output: A lattice vector x ∈ C, where C is the lattice code defined based on
- the
- * nested lattices 2^τ · Z[i]^n/2 ⊆ BWn
- * Write m′ = (u0 , u1 , . . . , u_n/2 −1 ) such that uj ∈ {0, 1}^2τ −wH (j)
- * Compute v = (v0 , . . . , v_n/2 −1 ), where vj = f_2τ −wH (j) (uj ) for 0 ≤ j
- < n/2
- */
-
-static inline void compute_v(const uint8_t* m, Complex v[16])
+static inline Complex complex_add(Complex a, Complex b)
 {
-    uint8_t A[6] = {0};
-    uint8_t B[20] = {0};
-    uint8_t C[6] = {0};
-if (SCLOUDPLUS_TAU == 3) {
-    A[0] = (m[0] >> 0) & 0x07;
-    A[1] = (m[0] >> 3) & 0x07;
-    A[2] = ((m[0] >> 6) & 0x03) | ((m[1] << 2) & 0x04);
-    A[3] = (m[1] >> 1) & 0x07;
-    A[4] = (m[1] >> 4) & 0x07;
-    A[5] = ((m[1] >> 7) & 0x01) | ((m[2] << 1) & 0x06);
-
-    for (int i = 0; i < 3; ++i)
-    {
-        B[i] = (m[2] >> (2 + 2 * i)) & 0x03;
-    }
-
-    for (int i = 0; i < 4; ++i)
-    {
-        B[3 + i] = (m[3] >> (2 * i)) & 0x03;
-        B[7 + i] = (m[4] >> (2 * i)) & 0x03;
-        B[11 + i] = (m[5] >> (2 * i)) & 0x03;
-        B[15 + i] = (m[6] >> (2 * i)) & 0x03;
-    }
-    B[19] = m[7] & 0x03;
-    C[0] = (m[7] >> 2) & 0x01;
-    C[1] = (m[7] >> 3) & 0x01;
-    C[2] = (m[7] >> 4) & 0x01;
-    C[3] = (m[7] >> 5) & 0x01;
-    C[4] = (m[7] >> 6) & 0x01;
-    C[5] = (m[7] >> 7) & 0x01;
-} else if (SCLOUDPLUS_TAU == 4) {
-	A[0] = m[0] & 0x0F;
-	A[1] = (m[0] >> 4) & 0x0F;
-	A[2] = m[1] & 0x0F;
-	A[3] = (m[1] >> 4) & 0x0F;
-	A[4] = m[2] & 0x0F;
-	A[5] = (m[2] >> 4) & 0x0F;
-
-	B[0] = m[3] & 0x07;
-	B[1] = (m[3] >> 3) & 0x07;
-	B[2] = ((m[3] >> 6) & 0x03) | ((m[4] << 2) & 0x04);
-	B[3] = (m[4] >> 1) & 0x07;
-	B[4] = (m[4] >> 4) & 0x07;
-	B[5] = ((m[4] >> 7) & 0x01) | ((m[5] << 1) & 0x06);
-	B[6] = (m[5] >> 2) & 0x07;
-	B[7] = (m[5] >> 5) & 0x07;
-
-	B[8] = m[6] & 0x07;
-	B[9] = (m[6] >> 3) & 0x07;
-	B[10] = ((m[6] >> 6) & 0x03) | ((m[7] << 2) & 0x04);
-	B[11] = (m[7] >> 1) & 0x07;
-	B[12] = (m[7] >> 4) & 0x07;
-	B[13] = ((m[7] >> 7) & 0x01) | ((m[8] << 1) & 0x06);
-	B[14] = (m[8] >> 2) & 0x07;
-	B[15] = (m[8] >> 5) & 0x07;
-
-	B[16] = m[9] & 0x07;
-	B[17] = (m[9] >> 3) & 0x07;
-	B[18] = ((m[9] >> 6) & 0x03) | ((m[10] << 2) & 0x04);
-	B[19] = (m[10] >> 1) & 0x07;
-
-	C[0] = (m[10] >> 4) & 0x03;
-	C[1] = (m[10] >> 6) & 0x03;
-	C[2] = m[11] & 0x03;
-	C[3] = (m[11] >> 2) & 0x03;
-	C[4] = (m[11] >> 4) & 0x03;
-	C[5] = (m[11] >> 6) & 0x03;
-
-}
-    uint8_t D[32] = {
-        A[0], A[1], A[2], B[0], A[3], B[1], B[2], B[3],
-        A[4], B[4], B[5], B[6], B[7], B[8], B[9], C[0],
-        A[5], B[10], B[11], B[12], B[13], B[14], B[15], C[1],
-        B[16], B[17], B[18], C[2], B[19], C[3], C[4], C[5]
-    };
-
-    for (int i = 0; i < 16; ++i)
-    {
-        v[i].real = (int64_t)D[2 * i] * COMPLEX_SCALE;
-        v[i].imag = (int64_t)D[2 * i + 1] * COMPLEX_SCALE;
-    }
+    Complex r;
+    r.real = a.real + b.real;
+    r.imag = a.imag + b.imag;
+    return r;
 }
 
-/**
- * @brief Compute the lattice vector w from the complex vector v.
- * @param v The input complex vector of length 16.
- * @param w The output lattice vector of length 32.
- *
- * for l from 1 to k − 1 do
- *     Write v = (w1 , w2 , . . . , w_n/2^l ), where wj ∈ Z[i]^2
- *     Update v ← (w1 , w1 + ϕw2 , w3 , w3 + ϕw4 , . . . , w_n/2^l −1 , w_n/2^l
- * −1 + ϕw_n/2^l ) end for Compute w = [v]_2^τ return w
- */
-static inline void compute_w(const Complex v[16], uint16_t w[32])
+static inline Complex complex_sub(Complex a, Complex b)
 {
-    Complex tmp[16];
-    Complex base;
-    base.real = COMPLEX_SCALE;
-    base.imag = COMPLEX_SCALE;
-    for (int i = 0; i < 16; i++)
-    {
-        tmp[i] = v[i];
-    }
-
-    for (int i = 0; i < 8; i++)
-    {
-        tmp[2 * i + 1] = complex_add(tmp[2 * i], complex_mul(tmp[2 * i + 1], base));
-    }
-    for (int i = 0; i < 4; i++)
-    {
-        tmp[4 * i + 2] = complex_add(tmp[4 * i], complex_mul(tmp[4 * i + 2], base));
-        tmp[4 * i + 3] = complex_add(tmp[4 * i + 1], complex_mul(tmp[4 * i + 3], base));
-    }
-    for (int i = 0; i < 2; i++)
-    {
-        tmp[8 * i + 4] = complex_add(tmp[8 * i], complex_mul(tmp[8 * i + 4], base));
-        tmp[8 * i + 5] = complex_add(tmp[8 * i + 1], complex_mul(tmp[8 * i + 5], base));
-        tmp[8 * i + 6] = complex_add(tmp[8 * i + 2], complex_mul(tmp[8 * i + 6], base));
-        tmp[8 * i + 7] = complex_add(tmp[8 * i + 3], complex_mul(tmp[8 * i + 7], base));
-    }
-    for (int i = 0; i < 8; i++)
-    {
-        tmp[8 + i] = complex_add(tmp[i], complex_mul(tmp[8 + i], base));
-    }
-
-if (SCLOUDPLUS_TAU == 3) {
-    for (int i = 0; i < 16; i++)
-    {
-        w[2 * i] = ((uint16_t)(complex_round(tmp[i].real) & 0x7) * (1 << (SCLOUDPLUS_LOGQ - 3))) & 0xFFF;
-
-        w[2 * i + 1] = ((uint16_t)(complex_round(tmp[i].imag) & 0x7) * (1 << (SCLOUDPLUS_LOGQ - 3))) & 0xFFF;
-    }
-} else if (SCLOUDPLUS_TAU == 4) {
-	for (int i = 0; i < 16; i++)
-	{
-		w[2 * i] = ((uint16_t)(complex_round(tmp[i].real) & 0xF) * (1 << (SCLOUDPLUS_LOGQ - 4))) & 0xFFF;
-
-		w[2 * i + 1] = ((uint16_t)(complex_round(tmp[i].imag) & 0xF) * (1 << (SCLOUDPLUS_LOGQ - 4))) & 0xFFF;
-	}
-}
+    Complex r;
+    r.real = a.real - b.real;
+    r.imag = a.imag - b.imag;
+    return r;
 }
 
-/**
- * @brief Reduce the lattice vector w to the complex vector v.
- * @param inout The input/output complex vector of length 16.
- *
- * This function reduces the lattice vector w to the complex vector v by
- * applying the modulus operation based on the value of SCLOUDPLUS_TAU.
- */
-static inline void reduce_w(Complex inout[16])
+static inline Complex complex_mul_phi(Complex z)
 {
-    const int high_mask = (SCLOUDPLUS_TAU == 3) ? 0x7 : 0xF;
-    const int mid_mask = (SCLOUDPLUS_TAU == 3) ? 0x3 : 0x7;
-    const int low_mask = (SCLOUDPLUS_TAU == 3) ? 0x1 : 0x3;
-    const int high_indices[] = {0};
-    const int mid_indices[] = {3, 5, 6, 9, 10, 12};
-    const int low_indices[] = {15};
-    const int adjust_mid[] = {1, 2, 4, 8};
-    const int adjust_low[] = {7, 11, 13, 14};
-
-    for (size_t i = 0; i < sizeof(high_indices) / sizeof(high_indices[0]); i++) {
-        int idx = high_indices[i];
-        inout[idx] = complex_from_int(complex_round(inout[idx].real) & high_mask,
-                                      complex_round(inout[idx].imag) & high_mask);
-    }
-    for (size_t i = 0; i < sizeof(mid_indices) / sizeof(mid_indices[0]); i++) {
-        int idx = mid_indices[i];
-        inout[idx] = complex_from_int(complex_round(inout[idx].real) & mid_mask,
-                                      complex_round(inout[idx].imag) & mid_mask);
-    }
-    for (size_t i = 0; i < sizeof(low_indices) / sizeof(low_indices[0]); i++) {
-        int idx = low_indices[i];
-        inout[idx] = complex_from_int(complex_round(inout[idx].real) & low_mask,
-                                      complex_round(inout[idx].imag) & low_mask);
-    }
-    for (size_t i = 0; i < sizeof(adjust_mid) / sizeof(adjust_mid[0]); i++) {
-        int idx = adjust_mid[i];
-        int mod = complex_round(inout[idx].imag) & mid_mask;
-        int sub = mod - complex_round(inout[idx].imag);
-        inout[idx] = complex_from_int((complex_round(inout[idx].real) + sub) & high_mask, mod);
-    }
-    for (size_t i = 0; i < sizeof(adjust_low) / sizeof(adjust_low[0]); i++) {
-        int idx = adjust_low[i];
-        int mod = complex_round(inout[idx].imag) & low_mask;
-        int sub = mod - complex_round(inout[idx].imag);
-        inout[idx] = complex_from_int((complex_round(inout[idx].real) + sub) & mid_mask, mod);
-    }
+    Complex r;
+    r.real = z.real - z.imag;
+    r.imag = z.real + z.imag;
+    return r;
 }
 
-/**
- * @brief Recover the message vector m from the complex vector v.
- * @param v The input complex vector of length 16.
- * @param m The output message vector of length µ.
- *
- * This function recovers the message vector m from the complex vector v
- * by extracting the real and imaginary parts of v and combining them
- * based on the value of SCLOUDPLUS_TAU.
- */
-static inline void recover_m(const Complex v[16], uint8_t* m)
+static inline Complex complex_mul_phi_inv(Complex z)
 {
-    int A[6] = {0, 1, 2, 4, 8, 16};
-    int B[20] = {
-        3, 5, 6, 7, 9, 10, 11, 12, 13, 14,
-        17, 18, 19, 20, 21, 22, 24, 25, 26, 28
-    };
-    int C[6] = {15, 23, 27, 29, 30, 31};
-    uint16_t vecv[32];
-    for (int i = 0; i < 16; i++)
-    {
-        vecv[2 * i] = complex_round(v[i].real);
-        vecv[2 * i + 1] = complex_round(v[i].imag);
-    }
-if (SCLOUDPLUS_TAU == 3) {
-    memset(m, 0, 8);
-    for (int i = 5; i >= 0; i--)
-    {
-        m[7] = (m[7] << 1 | vecv[C[i]]);
-    }
-    m[7] = (m[7] << 2) | vecv[B[19]];
-    m[6] = (m[6] | vecv[B[18]]) << 2;
-    m[6] = (m[6] | vecv[B[17]]) << 2;
-    m[6] = (m[6] | vecv[B[16]]) << 2;
-    m[6] = (m[6] | vecv[B[15]]) << 0;
-    m[5] = (m[5] | vecv[B[14]]) << 2;
-    m[5] = (m[5] | vecv[B[13]]) << 2;
-    m[5] = (m[5] | vecv[B[12]]) << 2;
-    m[5] = (m[5] | vecv[B[11]]) << 0;
-    m[4] = (m[4] | vecv[B[10]]) << 2;
-    m[4] = (m[4] | vecv[B[9]]) << 2;
-    m[4] = (m[4] | vecv[B[8]]) << 2;
-    m[4] = (m[4] | vecv[B[7]]) << 0;
-    m[3] = (m[3] | vecv[B[6]]) << 2;
-    m[3] = (m[3] | vecv[B[5]]) << 2;
-    m[3] = (m[3] | vecv[B[4]]) << 2;
-    m[3] = (m[3] | vecv[B[3]]) << 0;
-    m[2] = (m[2] | vecv[B[2]]) << 2;
-    m[2] = (m[2] | vecv[B[1]]) << 2;
-    m[2] = (m[2] | vecv[B[0]]) << 2;
-    m[2] = m[2] | (vecv[A[5]] >> 1);
-    m[1] = m[1] | (vecv[A[5]] << 7);
-    m[1] = m[1] | (vecv[A[4]] << 4);
-    m[1] = m[1] | (vecv[A[3]] << 1);
-    m[1] = m[1] | (vecv[A[2]] >> 2);
-    m[0] = m[0] | (vecv[A[2]] << 6);
-    m[0] = m[0] | (vecv[A[1]] << 3);
-    m[0] = m[0] | (vecv[A[0]] << 0);
-} else if (SCLOUDPLUS_TAU == 4) {
-	memset(m, 0, 12);
-	m[11] =
-		(vecv[C[5]] << 6) | (vecv[C[4]] << 4) | (vecv[C[3]] << 2) | (vecv[C[2]]);
-	m[10] = (vecv[C[1]] << 6) | (vecv[C[0]] << 4) | (vecv[B[19]] << 1) |
-			((vecv[B[18]]) >> 2);
-	m[9] = (vecv[B[18]] << 6) | (vecv[B[17]] << 3) | vecv[B[16]];
-	m[8] = (vecv[B[15]] << 5) | (vecv[B[14]] << 2) | (vecv[B[13]] >> 1);
-	m[7] = (vecv[B[13]] << 7) | (vecv[B[12]] << 4) | (vecv[B[11]] << 1) |
-		   (vecv[B[10]] >> 2);
-	m[6] = (vecv[B[10]] << 6) | (vecv[B[9]] << 3) | vecv[B[8]];
-	m[5] = (vecv[B[7]] << 5) | (vecv[B[6]] << 2) | (vecv[B[5]] >> 1);
-	m[4] = (vecv[B[5]] << 7) | (vecv[B[4]] << 4) | (vecv[B[3]] << 1) |
-		   (vecv[B[2]] >> 2);
-	m[3] = (vecv[B[2]] << 6) | (vecv[B[1]] << 3) | vecv[B[0]];
-	m[2] = (vecv[A[5]] << 4) | (vecv[A[4]]);
-	m[1] = (vecv[A[3]] << 4) | (vecv[A[2]]);
-	m[0] = (vecv[A[1]] << 4) | (vecv[A[0]]);
-}
+    Complex r;
+    r.real = (z.real + z.imag) >> 1;
+    r.imag = (z.imag - z.real) >> 1;
+    return r;
 }
 
-/**
- * @brief Recover the complex vector v from the lattice vector w.
- * @param w The input lattice vector of length 16.
- * @param v The output complex vector of length 16.
- *
- * This function recovers the complex vector v from the lattice vector w
- * by applying the inverse operations of the labeling method.
- */
-static inline void recover_v(const Complex w[16], Complex v[16])
+static inline Complex complex_mul_one_minus_i(Complex z)
 {
-    Complex tmp[16] = {0};
-    Complex base = (Complex){COMPLEX_SCALE / 2, -COMPLEX_SCALE / 2};
-    for (int i = 0; i < 16; i++)
-    {
-        tmp[i] = w[i];
+    Complex r;
+    r.real = z.real + z.imag;
+    r.imag = z.imag - z.real;
+    return r;
+}
+
+static inline int32_t scaled_round_to_int(int32_t value, unsigned int scale_bits)
+{
+    return (value + ((int32_t)1 << (scale_bits - 1u))) >> scale_bits;
+}
+
+static inline int32_t round_to_scaled_integer(int32_t value, unsigned int scale_bits)
+{
+    int32_t rounded = scaled_round_to_int(value, scale_bits);
+    return (int32_t)((uint32_t)rounded << scale_bits);
+}
+
+static inline uint32_t mask_bits(unsigned int bits)
+{
+    return (1u << bits) - 1u;
+}
+
+static inline uint32_t mod_pow2(int32_t value, unsigned int bits)
+{
+    return ((uint32_t)value) & mask_bits(bits);
+}
+
+static inline uint32_t ct_mask_u64_lt(uint64_t lhs, uint64_t rhs)
+{
+    uint64_t diff = lhs - rhs;
+    uint64_t borrow = ((~lhs & rhs) | (~(lhs ^ rhs) & diff)) >> 63;
+    return 0u - (uint32_t)borrow;
+}
+
+static inline int32_t ct_select_i32(int32_t lhs, int32_t rhs, uint32_t mask)
+{
+    return (int32_t)((((uint32_t)lhs) & mask) | (((uint32_t)rhs) & ~mask));
+}
+
+static inline Complex ct_select_complex(Complex lhs, Complex rhs, uint32_t mask)
+{
+    Complex r;
+    r.real = ct_select_i32(lhs.real, rhs.real, mask);
+    r.imag = ct_select_i32(lhs.imag, rhs.imag, mask);
+    return r;
+}
+
+static inline unsigned int popcount_u32(uint32_t value)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    return (unsigned int)__builtin_popcount(value);
+#else
+    value = value - ((value >> 1) & 0x55555555u);
+    value = (value & 0x33333333u) + ((value >> 2) & 0x33333333u);
+    value = (value + (value >> 4)) & 0x0F0F0F0Fu;
+    return (unsigned int)((value * 0x01010101u) >> 24);
+#endif
+}
+
+static inline unsigned int real_bits(unsigned int bits)
+{
+    return (bits + 1u) >> 1;
+}
+
+static inline unsigned int chunk_bits(size_t index, unsigned int tau, uint8_t is_rbw)
+{
+    return (unsigned int)(2u * tau - popcount_u32((uint32_t)index) - (unsigned int)is_rbw);
+}
+
+static uint32_t load_bits_le(const uint8_t *src, size_t bit_offset, unsigned int bits)
+{
+    uint32_t value = 0u;
+    for (unsigned int i = 0; i < bits; i++) {
+        size_t pos = bit_offset + i;
+        value |= ((uint32_t)((src[pos >> 3] >> (pos & 7u)) & 1u)) << i;
     }
-    for (int i = 0; i < 8; i++)
-    {
-        tmp[8 + i] = complex_mul(complex_sub(tmp[8 + i], tmp[i]), base);
-    }
-    for (int i = 0; i < 2; i++)
-    {
-        for (int j = 0; j < 4; j++)
-        {
-            tmp[8 * i + 4 + j] = complex_mul(complex_sub(tmp[8 * i + 4 + j], tmp[8 * i + j]), base);
-        }
-    }
-    for (int i = 0; i < 4; i++)
-    {
-        for (int j = 0; j < 2; j++)
-        {
-            tmp[4 * i + 2 + j] = complex_mul(complex_sub(tmp[4 * i + 2 + j], tmp[4 * i + j]), base);
-        }
-    }
-    for (int i = 0; i < 8; i++)
-    {
-        tmp[2 * i + 1] = complex_mul(complex_sub(tmp[2 * i + 1], tmp[2 * i]), base);
-    }
-    reduce_w(tmp);
-    for (int i = 0; i < 16; i++)
-    {
-        v[i] = tmp[i];
+    return value;
+}
+
+static void store_bits_le(uint8_t *dst, size_t bit_offset, uint32_t value, unsigned int bits)
+{
+    for (unsigned int i = 0; i < bits; i++) {
+        size_t pos = bit_offset + i;
+        dst[pos >> 3] |= (uint8_t)(((value >> i) & 1u) << (pos & 7u));
     }
 }
 
-/**
- * @brief Computes the Euclidean distance between two sets of complex numbers.
- *
- * This function calculates the Euclidean distance between two sets of complex
- * numbers by summing the squared differences of their real and imaginary parts
- * and then taking the square root of the sum.
- *
- * @param set1 Pointer to the first set of complex numbers.
- * @param set2 Pointer to the second set of complex numbers.
- * @param size The number of complex numbers in each set.
- * @return The Euclidean distance between the two sets of complex numbers.
- */
-static int64_t euclidean_distance(Complex* set1, Complex* set2, int size)
+static uint64_t squared_distance(const Complex *lhs, const Complex *rhs, int size)
 {
-    int64_t sum = 0;
-    for (int i = 0; i < size; i++)
-    {
-        int64_t real_diff = set1[i].real - set2[i].real;
-        int64_t imag_diff = set1[i].imag - set2[i].imag;
-
-        sum += real_diff * real_diff + imag_diff * imag_diff;
+    uint64_t sum = 0u;
+    for (int i = 0; i < size; i++) {
+        int32_t dr = lhs[i].real - rhs[i].real;
+        int32_t di = lhs[i].imag - rhs[i].imag;
+        sum += (uint64_t)((int64_t)dr * (int64_t)dr + (int64_t)di * (int64_t)di);
     }
     return sum;
 }
 
-/**
- * @brief Perform the Babai's nearest plane algorithm for decoding using the BDD
- * Algorithm for Barnes-Wall lattices.
- *
- * This function implements the BDD Algorithm for Barnes-Wall lattices to decode
- * a complex vector t into a lattice vector y. It recursively divides the input
- * vector into smaller parts, computes intermediate results, and selects the
- * closest lattice vector based on the Euclidean distance.
- *
- * BDD Algorithm for Barnes-Wall lattices
- * Input: A target vector t ∈ C^n/2 and the lattice BWn
- * Output: A lattice vector y ∈ BWn
- * 1: if n = 2 then
- * 2:     return ⌊t⌉
- * 3: else
- * 4:     Write t = (t1, t2) such that t1, t2 ∈ C^n/4
- * 5:     Compute y1 = BDD(t1, BWn/2), y2 = BDD(t2, BWn/2)
- * 6:     Compute z1 = BDD(ϕ^−1(t2 − y1), BWn/2), z2 = BDD(ϕ^−1(t1 − y2), BWn/2)
- * 7:     Compute x = (y1, y1 + ϕz1), x′ = (y2 + ϕz2, y2)
- * 8:     if ||x − t|| < ||x′ − t|| then
- * 9:         return x
- * 10:    else
- * 11:        return x′
- * 12:    end if
- * 13: end if
- *
- * @param t The input complex vector of length n.
- * @param y The output lattice vector of length n.
- * @param n The length of the input and output vectors.
- */
-
-void bddbwn(Complex* t, Complex* y, int n)
+static void bddbwn(const Complex *t, Complex *y, int n,
+                   unsigned int scale_bits, Complex *scratch)
 {
-    int tlen = n >> 1;
-    int halftlen = tlen >> 1;
-    Complex base1 = complex_from_int(1, 1);
-    Complex base0 = (Complex){COMPLEX_SCALE / 2, -COMPLEX_SCALE / 2};
-    Complex *t1 = NULL;
-    Complex *t2 = NULL;
-    Complex *y1 = NULL;
-    Complex *y2 = NULL;
-    Complex *z1 = NULL;
-    Complex *z2 = NULL;
-    Complex *z1in = NULL;
-    Complex *z2in = NULL;
-    Complex *out1 = NULL;
-    Complex *out2 = NULL;
-    int64_t d1;
-    int64_t d2;
+    if (n == 4) {
+        Complex y1_0, y2_0, z1_0, z2_0, o1_1, o2_0;
+        y1_0.real = round_to_scaled_integer(t[0].real, scale_bits);
+        y1_0.imag = round_to_scaled_integer(t[0].imag, scale_bits);
+        y2_0.real = round_to_scaled_integer(t[1].real, scale_bits);
+        y2_0.imag = round_to_scaled_integer(t[1].imag, scale_bits);
 
-    if (n == 2)
-    {
-        y[0] = complex_from_int(complex_round(t[0].real), complex_round(t[0].imag));
+        Complex zin1 = complex_mul_one_minus_i(complex_sub(t[1], y1_0));
+        z1_0.real = round_to_scaled_integer(zin1.real, scale_bits + 1u) >> 1;
+        z1_0.imag = round_to_scaled_integer(zin1.imag, scale_bits + 1u) >> 1;
+        o1_1 = complex_add(y1_0, complex_mul_phi(z1_0));
+
+        Complex zin2 = complex_mul_one_minus_i(complex_sub(t[0], y2_0));
+        z2_0.real = round_to_scaled_integer(zin2.real, scale_bits + 1u) >> 1;
+        z2_0.imag = round_to_scaled_integer(zin2.imag, scale_bits + 1u) >> 1;
+        o2_0 = complex_add(y2_0, complex_mul_phi(z2_0));
+
+        int32_t d1r0 = y1_0.real - t[0].real, d1i0 = y1_0.imag - t[0].imag;
+        int32_t d1r1 = o1_1.real - t[1].real, d1i1 = o1_1.imag - t[1].imag;
+        uint64_t dist1 = (uint64_t)((int64_t)d1r0 * d1r0 + (int64_t)d1i0 * d1i0 +
+                                    (int64_t)d1r1 * d1r1 + (int64_t)d1i1 * d1i1);
+
+        int32_t d2r0 = o2_0.real - t[0].real, d2i0 = o2_0.imag - t[0].imag;
+        int32_t d2r1 = y2_0.real - t[1].real, d2i1 = y2_0.imag - t[1].imag;
+        uint64_t dist2 = (uint64_t)((int64_t)d2r0 * d2r0 + (int64_t)d2i0 * d2i0 +
+                                    (int64_t)d2r1 * d2r1 + (int64_t)d2i1 * d2i1);
+
+        uint32_t use1 = ct_mask_u64_lt(dist1, dist2);
+        y[0] = ct_select_complex(y1_0, o2_0, use1);
+        y[1] = ct_select_complex(o1_1, y2_0, use1);
         return;
     }
-    t1 = calloc((size_t)halftlen, sizeof(Complex));
-    t2 = calloc((size_t)halftlen, sizeof(Complex));
-    y1 = calloc((size_t)halftlen, sizeof(Complex));
-    y2 = calloc((size_t)halftlen, sizeof(Complex));
-    z1 = calloc((size_t)halftlen, sizeof(Complex));
-    z2 = calloc((size_t)halftlen, sizeof(Complex));
-    z1in = calloc((size_t)halftlen, sizeof(Complex));
-    z2in = calloc((size_t)halftlen, sizeof(Complex));
-    out1 = calloc((size_t)tlen, sizeof(Complex));
-    out2 = calloc((size_t)tlen, sizeof(Complex));
-    if (t1 == NULL || t2 == NULL || y1 == NULL || y2 == NULL || z1 == NULL ||
-        z2 == NULL || z1in == NULL || z2in == NULL || out1 == NULL || out2 == NULL) {
-        goto cleanup;
+    if (n == 2) {
+        y[0].real = round_to_scaled_integer(t[0].real, scale_bits);
+        y[0].imag = round_to_scaled_integer(t[0].imag, scale_bits);
+        return;
     }
 
-    for (int i = 0; i < halftlen; i++)
-    {
-        t1[i] = t[i];
-        t2[i] = t[i + halftlen];
-    }
+    const int half = n >> 1;
+    const int quarter = half >> 1;
+    const Complex *t1 = t;
+    const Complex *t2 = t + quarter;
 
-    bddbwn(t1, y1, tlen);
-    bddbwn(t2, y2, tlen);
+    Complex *y1   = scratch;
+    Complex *y2   = y1 + quarter;
+    Complex *zin  = y2 + quarter;
+    Complex *z    = zin + quarter;
+    Complex *out1 = z + quarter;
+    Complex *next = out1 + half;
 
-    for (int i = 0; i < halftlen; i++)
-    {
-        z1in[i] = complex_mul(complex_sub(t2[i], y1[i]), base0);
-        z2in[i] = complex_mul(complex_sub(t1[i], y2[i]), base0);
-    }
-    bddbwn(z1in, z1, tlen);
-    bddbwn(z2in, z2, tlen);
+    bddbwn(t1, y1, half, scale_bits, next);
+    bddbwn(t2, y2, half, scale_bits, next);
 
-    for (int i = 0; i < halftlen; i++)
-    {
-        z1[i] = complex_mul(z1[i], base1);
-        z2[i] = complex_mul(z2[i], base1);
+    for (int i = 0; i < quarter; i++) {
+        zin[i] = complex_mul_one_minus_i(complex_sub(t2[i], y1[i]));
     }
-    for (int i = 0; i < halftlen; i++)
-    {
+    bddbwn(zin, z, half, scale_bits + 1u, next);
+    for (int i = 0; i < quarter; i++) {
+        Complex z_al;
+        z_al.real = z[i].real >> 1;
+        z_al.imag = z[i].imag >> 1;
         out1[i] = y1[i];
-        out1[halftlen + i] = complex_add(y1[i], z1[i]);
-        out2[i] = complex_add(y2[i], z2[i]);
-        out2[halftlen + i] = y2[i];
+        out1[quarter + i] = complex_add(y1[i], complex_mul_phi(z_al));
     }
-    d1 = euclidean_distance(out1, t, tlen);
-    d2 = euclidean_distance(out2, t, tlen);
+    uint64_t dist1 = squared_distance(out1, t, half);
 
-    if (d1 < d2)
-    {
-        for (int i = 0; i < tlen; i++)
-        {
-            y[i] = out1[i];
+    for (int i = 0; i < quarter; i++) {
+        zin[i] = complex_mul_one_minus_i(complex_sub(t1[i], y2[i]));
+    }
+    bddbwn(zin, z, half, scale_bits + 1u, next);
+    for (int i = 0; i < quarter; i++) {
+        Complex z_al;
+        z_al.real = z[i].real >> 1;
+        z_al.imag = z[i].imag >> 1;
+        y[i] = complex_add(y2[i], complex_mul_phi(z_al));
+        y[quarter + i] = y2[i];
+    }
+    uint64_t dist2 = squared_distance(y, t, half);
+
+    uint32_t use_out1 = ct_mask_u64_lt(dist1, dist2);
+    for (int i = 0; i < half; i++) {
+        y[i] = ct_select_complex(out1[i], y[i], use_out1);
+    }
+}
+
+static void apply_bw_layers(Complex *v, size_t bw_complex)
+{
+    for (size_t stride = 1u; stride < bw_complex; stride <<= 1) {
+        for (size_t base = 0u; base < bw_complex; base += (stride << 1)) {
+            for (size_t offset = 0u; offset < stride; offset++) {
+                v[base + stride + offset] =
+                    complex_add(v[base + offset], complex_mul_phi(v[base + stride + offset]));
+            }
         }
     }
-    else
-    {
-        for (int i = 0; i < tlen; i++)
-        {
-            y[i] = out2[i];
+}
+
+static void undo_bw_layers(Complex *w, size_t bw_complex)
+{
+    for (size_t stride = bw_complex >> 1; stride > 0u; stride >>= 1) {
+        for (size_t base = 0u; base < bw_complex; base += (stride << 1)) {
+            for (size_t offset = 0u; offset < stride; offset++) {
+                w[base + stride + offset] =
+                    complex_mul_phi_inv(complex_sub(w[base + stride + offset], w[base + offset]));
+            }
+        }
+    }
+}
+
+static void reduce_labels_mod_2tau(Complex *v, size_t bw_complex, unsigned int tau)
+{
+    for (size_t i = 0u; i < bw_complex; i++) {
+        v[i].real = (int32_t)mod_pow2(v[i].real, tau);
+        v[i].imag = (int32_t)mod_pow2(v[i].imag, tau);
+    }
+}
+
+static void adjust_delabel_output(Complex *v, size_t bw_complex,
+                                  unsigned int scale_bits, unsigned int tau, uint8_t is_rbw)
+{
+    for (size_t j = 0u; j < bw_complex; j++) {
+        unsigned int bits = chunk_bits(j, tau, is_rbw);
+        unsigned int real_mod_bits = real_bits(bits);
+        unsigned int imag_mod_bits = bits - real_mod_bits;
+        int32_t imag_value = scaled_round_to_int(v[j].imag, scale_bits);
+        int32_t imag_reduced = (int32_t)mod_pow2(imag_value, imag_mod_bits);
+        int32_t real_reduced = (int32_t)mod_pow2(
+            scaled_round_to_int(v[j].real, scale_bits) - (imag_value - imag_reduced),
+            real_mod_bits);
+        v[j].real = real_reduced;
+        v[j].imag = imag_reduced;
+    }
+}
+
+static inline int32_t center_q_coefficient(uint16_t value)
+{
+    uint32_t reduced = (uint32_t)(value & SCLOUDPLUS_Q_MASK);
+    uint32_t subtract = (reduced >> (SCLOUDPLUS_LOGQ - 1u)) << SCLOUDPLUS_LOGQ;
+    return (int32_t)reduced - (int32_t)subtract;
+}
+
+void msg_encode(const uint8_t *msg, uint16_t *matrix)
+{
+    const size_t bw_complex = SCLOUDPLUS_BW_COMPLEX;
+    const size_t bw_n = SCLOUDPLUS_BW_N;
+    const unsigned int tau = SCLOUDPLUS_TAU;
+    const uint8_t is_rbw = SCLOUDPLUS_IS_RBW;
+    const unsigned int shift = SCLOUDPLUS_LOGQ - SCLOUDPLUS_MSG_SCALE_BITS;
+    Complex v[SCLOUDPLUS_MAX_BW_COMPLEX];
+
+    memset(matrix, 0, (size_t)SCLOUDPLUS_MBAR * SCLOUDPLUS_NBAR * sizeof(uint16_t));
+
+    for (size_t block = 0u; block < SCLOUDPLUS_SUBM; block++) {
+        size_t bit_offset = block * SCLOUDPLUS_MU;
+        for (size_t j = 0u; j < bw_complex; j++) {
+            unsigned int bits = chunk_bits(j, tau, is_rbw);
+            unsigned int re_bits = real_bits(bits);
+            uint32_t packed = load_bits_le(msg, bit_offset, bits);
+            v[j].real = (int32_t)(packed & mask_bits(re_bits));
+            v[j].imag = (int32_t)(packed >> re_bits);
+            bit_offset += bits;
+        }
+        apply_bw_layers(v, bw_complex);
+        reduce_labels_mod_2tau(v, bw_complex, tau);
+        if (is_rbw) {
+            for (size_t i = 0u; i < bw_complex; i++) {
+                v[i] = complex_mul_phi(v[i]);
+            }
+        }
+        size_t pos = block * bw_n;
+        for (size_t i = 0u; i < bw_complex; i++) {
+            matrix[pos + (i << 1)]      = (uint16_t)((((uint32_t)v[i].real) << shift) & SCLOUDPLUS_Q_MASK);
+            matrix[pos + (i << 1) + 1u] = (uint16_t)((((uint32_t)v[i].imag) << shift) & SCLOUDPLUS_Q_MASK);
+        }
+    }
+    scloudplus_secure_zeroize(v, sizeof(v));
+}
+
+int msg_decode(const uint16_t *matrix, uint8_t *msg)
+{
+    const size_t bw_complex = SCLOUDPLUS_BW_COMPLEX;
+    const size_t bw_n = SCLOUDPLUS_BW_N;
+    const unsigned int tau = SCLOUDPLUS_TAU;
+    const uint8_t is_rbw = SCLOUDPLUS_IS_RBW;
+    const size_t scratch_elems = 3u * bw_n; /* exact upper bound: 6*(bw_n/4)*2 = 3*bw_n */
+    const size_t ws_elems = 2u * bw_complex + scratch_elems;
+    Complex *ws = (Complex *)malloc(ws_elems * sizeof(Complex));
+
+    if (ws == NULL) {
+        return -1;
+    }
+
+    Complex *target = ws;
+    Complex *lattice = target + bw_complex;
+    Complex *scratch = lattice + bw_complex;
+
+    memset(msg, 0, SCLOUDPLUS_SS);
+
+    for (size_t block = 0u; block < SCLOUDPLUS_SUBM; block++) {
+        unsigned int scale_bits = SCLOUDPLUS_LOGQ - SCLOUDPLUS_MSG_SCALE_BITS;
+        size_t pos = block * bw_n;
+        for (size_t i = 0u; i < bw_complex; i++) {
+            target[i].real = center_q_coefficient(matrix[pos + (i << 1)]);
+            target[i].imag = center_q_coefficient(matrix[pos + (i << 1) + 1u]);
+        }
+        if (is_rbw) {
+            for (size_t i = 0u; i < bw_complex; i++) {
+                target[i] = complex_mul_one_minus_i(target[i]);
+            }
+            scale_bits += 1u;
+        }
+        bddbwn(target, lattice, (int)bw_n, scale_bits, scratch);
+        undo_bw_layers(lattice, bw_complex);
+        adjust_delabel_output(lattice, bw_complex, scale_bits, tau, is_rbw);
+
+        size_t bit_offset = block * SCLOUDPLUS_MU;
+        for (size_t j = 0u; j < bw_complex; j++) {
+            unsigned int bits = chunk_bits(j, tau, is_rbw);
+            unsigned int re_bits = real_bits(bits);
+            uint32_t packed = ((uint32_t)lattice[j].imag << re_bits) | (uint32_t)lattice[j].real;
+            store_bits_le(msg, bit_offset, packed, bits);
+            bit_offset += bits;
         }
     }
 
-cleanup:
-    free(t1);
-    free(t2);
-    free(y1);
-    free(y2);
-    free(z1);
-    free(z2);
-    free(z1in);
-    free(z2in);
-    free(out1);
-    free(out2);
-}
-
-void scloudplus_msgencode(const uint8_t* msg, uint16_t* matrixM)
-{
-    uint8_t* msgPtr = (uint8_t*)msg;
-    uint16_t* matrixMPtr = matrixM;
-    memset(matrixM, 0, SCLOUDPLUS_MBAR * SCLOUDPLUS_NBAR * sizeof(uint16_t));
-    Complex v[16];
-    for (int i = 0; i < SCLOUDPLUS_SUBM; i++)
-    {
-        compute_v(msgPtr, v);
-        compute_w(v, matrixMPtr);
-        msgPtr += SCLOUDPLUS_MU >> 3;
-        matrixMPtr += 32;
-    }
-}
-
-void scloudplus_msgdecode(const uint16_t* matrixM, uint8_t* msg)
-{
-    uint8_t* msgPtr = msg;
-
-    Complex w[16] = {0};
-    Complex v[16] = {0};
-    for (int i = 0; i < SCLOUDPLUS_SUBM; i++)
-    {
-        for (int j = 0; j < 16; j++)
-        {
-        	v[j] = (Complex){(int64_t)matrixM[32 * i + 2 * j] * (1 << SCLOUDPLUS_TAU),
-			(int64_t)matrixM[32 * i + 2 * j + 1] * (1 << SCLOUDPLUS_TAU)};
-        	w[j] = (Complex){0, 0};
-        }
-        bddbwn(v, w, 32);
-        recover_v(w, v);
-        recover_m(v, msgPtr);
-        msgPtr += SCLOUDPLUS_MU >> 3;
-    }
-}
-
-uint32_t readu16tou32(const uint16_t* ptr)
-{
-    return ((uint32_t)ptr[0]) | ((uint32_t)ptr[1] << 16);
-}
-
-void scloudplus_packpk(uint16_t* B, uint8_t* pk)
-{
-    uint16_t* ptrin = B;
-    uint8_t* ptrout = pk;
-    uint32_t temp;
-
-    for (int i = 0; i < SCLOUDPLUS_M * SCLOUDPLUS_NBAR; i = i + 2)
-    {
-        temp = readu16tou32(ptrin);
-        temp = (temp & 0xFFF) ^ ((temp >> 4) & 0xFFF000);
-        *(uint32_t*)ptrout = temp;
-        ptrin = ptrin + 2;
-        ptrout = ptrout + 3;
-    }
-}
-
-void scloudplus_unpackpk(uint8_t* pk, uint16_t* B)
-{
-    uint8_t* ptrin = pk;
-    uint16_t* ptrout = B;
-    for (int i = 0; i < SCLOUDPLUS_M * SCLOUDPLUS_NBAR; i = i + 2)
-    {
-        *ptrout = *(uint16_t*)ptrin & 0xFFF;
-        *(ptrout + 1) = (*(uint16_t*)(ptrin + 1) >> 4) & 0xFFF;
-        ptrin = ptrin + 3;
-        ptrout = ptrout + 2;
-    }
-}
-
-void scloudplus_packsk(uint16_t* S, uint8_t* sk)
-{
-    uint16_t* ptrin = S;
-    uint8_t* ptrout = sk;
-    uint8_t temp;
-    for (int i = 0; i < SCLOUDPLUS_N * SCLOUDPLUS_NBAR; i = i + 4)
-    {
-        temp = 0;
-        temp = (*ptrin & 0x03);
-        temp = ((*(ptrin + 1) << 2) & 0x0C) ^ temp;
-        temp = ((*(ptrin + 2) << 4) & 0x30) ^ temp;
-        temp = ((*(ptrin + 3) << 6) & 0xC0) ^ temp;
-        *ptrout = temp;
-        ptrin = ptrin + 4;
-        ptrout = ptrout + 1;
-    }
-}
-
-void scloudplus_unpacksk(uint8_t* sk, uint16_t* S)
-{
-    uint8_t* ptrin = sk;
-    uint16_t* ptrout = S;
-    int8_t temp;
-    for (int i = 0; i < SCLOUDPLUS_N * SCLOUDPLUS_NBAR; i = i + 4)
-    {
-        temp = *ptrin;
-        *ptrout = (int16_t)((temp & 0x03) << 14) >> 14;
-        *(ptrout + 1) = (int16_t)(((temp >> 2) & 0x03) << 14) >> 14;
-        *(ptrout + 2) = (int16_t)(((temp >> 4) & 0x03) << 14) >> 14;
-        *(ptrout + 3) = (int16_t)(((temp >> 6) & 0x03) << 14) >> 14;
-        ptrin = ptrin + 1;
-        ptrout = ptrout + 4;
-    }
-}
-
-void scloudplus_compressc1(uint16_t* C, uint16_t* out)
-{
-if (SCLOUDPLUS_L == 128) {
-    for (int i = 0; i < SCLOUDPLUS_MBAR * SCLOUDPLUS_N; i++)
-    {
-        out[i] = ((((uint32_t)(C[i] & 0xFFF) << 9) + 2048) >> 12) & 0x1FF;
-    }
-} else if (SCLOUDPLUS_L == 192) {
-	memcpy(out, C, SCLOUDPLUS_MBAR * SCLOUDPLUS_N * sizeof(uint16_t));
-} else if (SCLOUDPLUS_L == 256) {
-	for (int i = 0; i < SCLOUDPLUS_MBAR * SCLOUDPLUS_N; i++)
-	{
-		out[i] = ((((uint32_t)(C[i] & 0xFFF) << 10) + 2048) >> 12) & 0x3FF;
-	}
-}
-}
-
-void scloudplus_decompressc1(uint16_t* in, uint16_t* C)
-{
-if (SCLOUDPLUS_L == 128) {
-    for (int i = 0; i < SCLOUDPLUS_MBAR * SCLOUDPLUS_N; i++)
-    {
-        C[i] = ((uint32_t)((in[i] & 0x1FF) << 12) + 256) >> 9;
-    }
-} else if (SCLOUDPLUS_L == 192) {
-	memcpy(C, in, SCLOUDPLUS_MBAR * SCLOUDPLUS_N * sizeof(uint16_t));
-} else if (SCLOUDPLUS_L == 256) {
-	for (int i = 0; i < SCLOUDPLUS_MBAR * SCLOUDPLUS_N; i++)
-	{
-		C[i] = ((uint32_t)((in[i] & 0x3FF) << 12) + 512) >> 10;
-	}
-}
-}
-
-void scloudplus_compressc2(uint16_t *C, uint16_t *out)
-{
-if (SCLOUDPLUS_L == 128 || SCLOUDPLUS_L == 256) {
-    for (int i = 0; i < SCLOUDPLUS_MBAR * SCLOUDPLUS_NBAR; i++)
-    {
-        uint32_t temp = ((((uint32_t)(C[i] & 0xFFF) << 7) + 2048) >> 12);
-        uint32_t remainder = (((uint32_t)(C[i] & 0xFFF) << 7) + 2048) % 6144;
-        out[i] = (temp - (remainder == 0)) & 0x7F;
-    }
-} else if (SCLOUDPLUS_L == 192) {
-    for (int i = 0; i < SCLOUDPLUS_MBAR * SCLOUDPLUS_NBAR; i++)
-    {
-        uint32_t temp = ((((uint32_t)(C[i] & 0xFFF) << 10) + 2048) >> 12);
-        uint32_t remainder = (((uint32_t)(C[i] & 0xFFF) << 10) + 2048) % 6144;
-        out[i] = (temp - (remainder == 0)) & 0x3FF;
-    }
-}
-}
-
-void scloudplus_decompressc2(uint16_t* in, uint16_t* C)
-{
-if (SCLOUDPLUS_L == 128 || SCLOUDPLUS_L == 256) {
-    for (int i = 0; i < SCLOUDPLUS_MBAR * SCLOUDPLUS_NBAR; i++)
-    {
-        C[i] = ((uint32_t)((in[i] & 0x7F) << 12) + 64) >> 7;
-    }
-} else if (SCLOUDPLUS_L == 192) {
-	for (int i = 0; i < SCLOUDPLUS_MBAR * SCLOUDPLUS_NBAR; i++)
-	{
-		C[i] = ((uint32_t)((in[i] & 0x3FF) << 12) + 512) >> 10;
-	}
-}
-}
-
-void scloudplus_packc1(uint16_t* C, uint8_t* out)
-{
-if (SCLOUDPLUS_L == 128) {
-    int inlen = SCLOUDPLUS_MBAR * SCLOUDPLUS_N;
-    uint8_t* ptrin = (uint8_t*)C;
-    for (int i = 0; i < inlen; i++)
-    {
-        out[i] = ptrin[2 * i];
-    }
-    for (int i = 0; i < (inlen >> 3); i++)
-    {
-        for (int j = 0; j < 8; j++)
-        {
-            out[inlen + i] = (out[inlen + i] << 1) | ptrin[16 * i + 2 * j + 1];
-        }
-    }
-} else if (SCLOUDPLUS_L == 192) {
-	uint16_t *ptrin = C;
-	uint8_t *ptrout = out;
-	uint32_t temp;
-	for (int i = 0; i < SCLOUDPLUS_MBAR * SCLOUDPLUS_N; i = i + 2)
-	{
-		temp = readu16tou32(ptrin);
-		temp = (temp & 0xFFF) ^ ((temp >> 4) & 0xFFF000);
-		*(uint32_t *)ptrout = temp;
-		ptrin = ptrin + 2;
-		ptrout = ptrout + 3;
-	}
-} else if (SCLOUDPLUS_L == 256) {
-	int inlen = SCLOUDPLUS_MBAR * SCLOUDPLUS_N;
-	uint8_t *ptrin = (uint8_t *)C;
-	for (int i = 0; i < inlen; i++)
-	{
-		out[i] = ptrin[2 * i];
-	}
-	for (int i = 0; i < (inlen >> 2); i++)
-	{
-		for (int j = 0; j < 4; j++)
-		{
-			out[inlen + i] = (out[inlen + i] << 2) | ptrin[8 * i + 2 * j + 1];
-		}
-	}
-}
-}
-
-void scloudplus_unpackc1(uint8_t* in, uint16_t* C)
-{
-if (SCLOUDPLUS_L == 128) {
-    int outlen = SCLOUDPLUS_MBAR * SCLOUDPLUS_N;
-    for (int i = 0; i < outlen; i++)
-    {
-        C[i] = (uint16_t)in[i];
-    }
-    for (int i = 0; i < (outlen >> 3); i++)
-    {
-        C[8 * i] = C[8 * i] | (((uint16_t)in[outlen + i] << 1) & 0x100);
-        C[8 * i + 1] = C[8 * i + 1] | (((uint16_t)in[outlen + i] << 2) & 0x100);
-        C[8 * i + 2] = C[8 * i + 2] | (((uint16_t)in[outlen + i] << 3) & 0x100);
-        C[8 * i + 3] = C[8 * i + 3] | (((uint16_t)in[outlen + i] << 4) & 0x100);
-        C[8 * i + 4] = C[8 * i + 4] | (((uint16_t)in[outlen + i] << 5) & 0x100);
-        C[8 * i + 5] = C[8 * i + 5] | (((uint16_t)in[outlen + i] << 6) & 0x100);
-        C[8 * i + 6] = C[8 * i + 6] | (((uint16_t)in[outlen + i] << 7) & 0x100);
-        C[8 * i + 7] = C[8 * i + 7] | (((uint16_t)in[outlen + i] << 8) & 0x100);
-    }
-} else if (SCLOUDPLUS_L == 192) {
-	uint8_t *ptrin = in;
-	uint16_t *ptrout = C;
-	for (int i = 0; i < SCLOUDPLUS_MBAR * SCLOUDPLUS_N; i = i + 2)
-	{
-		*ptrout = *(uint16_t *)ptrin & 0xFFF;
-		*(ptrout + 1) = (*(uint16_t *)(ptrin + 1) >> 4) & 0xFFF;
-		ptrin = ptrin + 3;
-		ptrout = ptrout + 2;
-	}
-} else if (SCLOUDPLUS_L == 256) {
-	int outlen = SCLOUDPLUS_MBAR * SCLOUDPLUS_N;
-	for (int i = 0; i < outlen; i++)
-	{
-		C[i] = (uint16_t)in[i];
-	}
-	for (int i = 0; i < (outlen >> 2); i++)
-	{
-		C[4 * i] = C[4 * i] | (((uint16_t)in[outlen + i] << 2) & 0x300);
-		C[4 * i + 1] = C[4 * i + 1] | (((uint16_t)in[outlen + i] << 4) & 0x300);
-		C[4 * i + 2] = C[4 * i + 2] | (((uint16_t)in[outlen + i] << 6) & 0x300);
-		C[4 * i + 3] = C[4 * i + 3] | (((uint16_t)in[outlen + i] << 8) & 0x300);
-	}
-}
-}
-
-void scloudplus_packc2(uint16_t* C, uint8_t* out)
-{
-if (SCLOUDPLUS_L == 128) {
-    uint16_t* ptrin = C;
-    uint8_t* ptrout = out;
-    int inlen = SCLOUDPLUS_MBAR * SCLOUDPLUS_NBAR;
-    for (int i = 0; i < inlen; i = i + 8)
-    {
-        *ptrout = ((*ptrin) & 0x7F) | (*(ptrin + 1) << 7); // 7+1
-        *(ptrout + 1) = ((*(ptrin + 1) >> 1) & 0x3F) | (*(ptrin + 2) << 6); // 6+2
-        *(ptrout + 2) = ((*(ptrin + 2) >> 2) & 0x1F) | (*(ptrin + 3) << 5); // 5+3
-        *(ptrout + 3) = ((*(ptrin + 3) >> 3) & 0x0F) | (*(ptrin + 4) << 4); // 4+4
-        *(ptrout + 4) = ((*(ptrin + 4) >> 4) & 0x07) | (*(ptrin + 5) << 3); // 3+5
-        *(ptrout + 5) = ((*(ptrin + 5) >> 5) & 0x03) | (*(ptrin + 6) << 2); // 2+6
-        *(ptrout + 6) = ((*(ptrin + 6) >> 6) & 0x01) | (*(ptrin + 7) << 1); // 1+7
-        ptrin = ptrin + 8;
-        ptrout = ptrout + 7;
-    }
-} else if (SCLOUDPLUS_L == 192) {
-	int inlen = SCLOUDPLUS_MBAR * SCLOUDPLUS_NBAR;
-	uint8_t *ptrin = (uint8_t *)C;
-	for (int i = 0; i < inlen; i++)
-	{
-		out[i] = ptrin[2 * i];
-	}
-	for (int i = 0; i < (inlen >> 2); i++)
-	{
-		for (int j = 0; j < 4; j++)
-		{
-			out[inlen + i] = (out[inlen + i] << 2) | ptrin[8 * i + 2 * j + 1];
-		}
-	}
-} else if (SCLOUDPLUS_L == 256) {
-	uint16_t *ptrin = C;
-	uint8_t *ptrout = out;
-	int inlen = SCLOUDPLUS_MBAR * SCLOUDPLUS_NBAR -
-				((SCLOUDPLUS_MBAR * SCLOUDPLUS_NBAR) & 0x7);
-	for (int i = 0; i < inlen; i = i + 8)
-	{
-		*ptrout = ((*ptrin) & 0x7F) | (*(ptrin + 1) << 7);					// 7+1
-		*(ptrout + 1) = ((*(ptrin + 1) >> 1) & 0x3F) | (*(ptrin + 2) << 6); // 6+2
-		*(ptrout + 2) = ((*(ptrin + 2) >> 2) & 0x1F) | (*(ptrin + 3) << 5); // 5+3
-		*(ptrout + 3) = ((*(ptrin + 3) >> 3) & 0x0F) | (*(ptrin + 4) << 4); // 4+4
-		*(ptrout + 4) = ((*(ptrin + 4) >> 4) & 0x07) | (*(ptrin + 5) << 3); // 3+5
-		*(ptrout + 5) = ((*(ptrin + 5) >> 5) & 0x03) | (*(ptrin + 6) << 2); // 2+6
-		*(ptrout + 6) = ((*(ptrin + 6) >> 6) & 0x01) | (*(ptrin + 7) << 1); // 1+7
-		ptrin = ptrin + 8;
-		ptrout = ptrout + 7;
-	}
-	*ptrout = ((*ptrin) & 0x7F) | (*(ptrin + 1) << 7);
-	*(ptrout + 1) = ((*(ptrin + 1) >> 1) & 0x3F) | (*(ptrin + 2) << 6);
-	*(ptrout + 2) = ((*(ptrin + 2) >> 2) & 0x1F) | (*(ptrin + 3) << 5);
-	*(ptrout + 3) = ((*(ptrin + 3) >> 3) & 0x0F);
-}
-}
-
-void scloudplus_unpackc2(uint8_t* in, uint16_t* C)
-{
-if (SCLOUDPLUS_L == 128) {
-    uint8_t* ptrin = in;
-    uint16_t* ptrout = C;
-    int outlen = SCLOUDPLUS_MBAR * SCLOUDPLUS_NBAR;
-    for (int i = 0; i < outlen; i = i + 8)
-    {
-        *ptrout = *ptrin & 0x7F;
-        *(ptrout + 1) = (*(uint16_t*)ptrin >> 7) & 0x7F;
-        *(ptrout + 2) = (*(uint16_t*)(ptrin + 1) >> 6) & 0x7F;
-        *(ptrout + 3) = (*(uint16_t*)(ptrin + 2) >> 5) & 0x7F;
-        *(ptrout + 4) = (*(uint16_t*)(ptrin + 3) >> 4) & 0x7F;
-        *(ptrout + 5) = (*(uint16_t*)(ptrin + 4) >> 3) & 0x7F;
-        *(ptrout + 6) = (*(uint16_t*)(ptrin + 5) >> 2) & 0x7F;
-        *(ptrout + 7) = (*(ptrin + 6) >> 1) & 0x7F;
-        ptrin = ptrin + 7;
-        ptrout = ptrout + 8;
-    }
-} else if (SCLOUDPLUS_L == 192) {
-	int outlen = SCLOUDPLUS_MBAR * SCLOUDPLUS_NBAR;
-	for (int i = 0; i < outlen; i++)
-	{
-		C[i] = (uint16_t)in[i];
-	}
-	for (int i = 0; i < (outlen >> 2); i++)
-	{
-		C[4 * i] = C[4 * i] | (((uint16_t)in[outlen + i] << 2) & 0x300);
-		C[4 * i + 1] = C[4 * i + 1] | (((uint16_t)in[outlen + i] << 4) & 0x300);
-		C[4 * i + 2] = C[4 * i + 2] | (((uint16_t)in[outlen + i] << 6) & 0x300);
-		C[4 * i + 3] = C[4 * i + 3] | (((uint16_t)in[outlen + i] << 8) & 0x300);
-	}
-} else if (SCLOUDPLUS_L == 256) {
-	uint8_t *ptrin = in;
-	uint16_t *ptrout = C;
-	int outlen = SCLOUDPLUS_MBAR * SCLOUDPLUS_NBAR -
-				 ((SCLOUDPLUS_MBAR * SCLOUDPLUS_NBAR) & 0x7);
-	for (int i = 0; i < outlen; i = i + 8)
-	{
-		*ptrout = *ptrin & 0x7F;
-		*(ptrout + 1) = (*(uint16_t *)ptrin >> 7) & 0x7F;
-		*(ptrout + 2) = (*(uint16_t *)(ptrin + 1) >> 6) & 0x7F;
-		*(ptrout + 3) = (*(uint16_t *)(ptrin + 2) >> 5) & 0x7F;
-		*(ptrout + 4) = (*(uint16_t *)(ptrin + 3) >> 4) & 0x7F;
-		*(ptrout + 5) = (*(uint16_t *)(ptrin + 4) >> 3) & 0x7F;
-		*(ptrout + 6) = (*(uint16_t *)(ptrin + 5) >> 2) & 0x7F;
-		*(ptrout + 7) = (*(ptrin + 6) >> 1) & 0x7F;
-		ptrin = ptrin + 7;
-		ptrout = ptrout + 8;
-	}
-	*ptrout = *ptrin & 0x7F;
-	*(ptrout + 1) = (*(uint16_t *)ptrin >> 7) & 0x7F;
-	*(ptrout + 2) = (*(uint16_t *)(ptrin + 1) >> 6) & 0x7F;
-	*(ptrout + 3) = (*(uint16_t *)(ptrin + 2) >> 5) & 0x7F;
-}
+    scloudplus_secure_zeroize(ws, ws_elems * sizeof(Complex));
+    free(ws);
+    return 0;
 }

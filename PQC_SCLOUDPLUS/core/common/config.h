@@ -1,8 +1,6 @@
 #ifndef PQC_SCLOUDPLUS_CONFIG_H
 #define PQC_SCLOUDPLUS_CONFIG_H
 
-#define USE_OPENSSL 0
-#define ALIGN_HEADER(N)
-#define ALIGN_FOOTER(N)
+#define SCLOUDPLUS_FAMILY_SHAKE 1
 
 #endif

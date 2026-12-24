@@ -11,11 +11,11 @@ set(CORE_PATH "${PROJECT_PATH}/core")
 set(COMMON_PATH "${CORE_PATH}/common")
 
 set(SCLOUDPLUS_COMMON_SOURCES
-    ${COMMON_PATH}/aes_c.c
     ${COMMON_PATH}/encode.c
     ${COMMON_PATH}/fips202.c
     ${COMMON_PATH}/kem.c
     ${COMMON_PATH}/matrix.c
+    ${COMMON_PATH}/pack.c
     ${COMMON_PATH}/pke.c
     ${COMMON_PATH}/random.c
     ${COMMON_PATH}/sample.c

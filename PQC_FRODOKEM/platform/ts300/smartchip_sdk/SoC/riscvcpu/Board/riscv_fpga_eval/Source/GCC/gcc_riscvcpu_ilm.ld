@@ -29,13 +29,13 @@ MEMORY
 {
 
   ilm (rxai!w) : ORIGIN = 0x00000000, LENGTH = 64K
-  ram (wxa!ri) : ORIGIN = 0x20000000, LENGTH = 300K
+  ram (wxa!ri) : ORIGIN = 0x20000000, LENGTH = 200K
 }
 
 
 SECTIONS
 {
-  __stack_size = DEFINED(__stack_size) ? __stack_size : 4K;
+  __stack_size = DEFINED(__stack_size) ? __stack_size : 2K;
 
   .init           :
   {

@@ -23,40 +23,36 @@ typedef struct {
     uint16_t mbar;
     uint16_t nbar;
     uint16_t logq;
-    uint16_t logq1;
-    uint16_t logq2;
-    uint16_t h1;
-    uint16_t h2;
-    uint16_t eta1;
-    uint16_t eta2;
-    uint16_t mu;
+    uint16_t q;
+    uint16_t q_mask;
     uint16_t tau;
+    uint16_t secret_bd;
+    uint16_t error_bd;
+    uint16_t msg_scale_bits;
+    uint16_t bw_k;
+    uint16_t mu;
+    uint16_t bw_n;
+    uint16_t bw_complex;
     uint16_t subm;
-    uint16_t block_number;
-    uint16_t block_size;
-    uint16_t block_rowlen;
+    uint16_t a_bytes_per_row;
+    uint16_t seeda_bytes;
+    uint16_t hash_bytes;
+    uint16_t g_bytes;
+    uint16_t kem_z_bytes;
+    uint16_t pke_sk;
+    uint16_t pk;
     uint16_t c1;
     uint16_t c2;
     uint16_t ctx;
-    uint16_t pk;
-    uint16_t pke_sk;
     uint16_t kem_sk;
-    uint64_t m2;
-    uint64_t m3;
-    uint64_t m4;
-    uint64_t m5;
-    uint64_t n2;
-    uint64_t n3;
-    uint64_t n4;
-    uint64_t n5;
-    uint16_t mnin;
-    uint16_t mnout;
+    uint8_t sample_use_shake256;
+    uint8_t is_rbw;
 } scloudplus_params_t;
 
-#define SCLOUDPLUS_MAX_SECRET_KEY_BYTES 21904u
-#define SCLOUDPLUS_MAX_PUBLIC_KEY_BYTES 18760u
+#define SCLOUDPLUS_MAX_PUBLIC_KEY_BYTES    16296u
+#define SCLOUDPLUS_MAX_SECRET_KEY_BYTES    19680u
+#define SCLOUDPLUS_MAX_CIPHERTEXT_BYTES    17925u
 #define SCLOUDPLUS_MAX_SHARED_SECRET_BYTES 32u
-#define SCLOUDPLUS_MAX_CIPHERTEXT_BYTES 16916u
 
 extern const scloudplus_params_t *g_scloudplus_params;
 

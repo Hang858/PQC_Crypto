@@ -2,16 +2,16 @@
 #include <stdint.h>
 #include <stdio.h>
 
-// Alignment macros
-#define ALIGN_UP_4(size) (((size) + 3) & ~3)  // Align size up to 4-byte boundary
+// Alignment macros (word-aligned: 4 bytes on RV32, 8 bytes on 64-bit hosts)
+#define ALIGN_UP(size) (((size) + (sizeof(size_t) - 1u)) & ~(sizeof(size_t) - 1u))
 
 typedef struct {
     size_t size;        // Block size (excluding metadata)
     uint32_t is_free;        // 1 means free, 0 means allocated
 } BlockMeta;
 
-// Global heap memory and metadata (aligned to 4-byte boundary)
-static uint32_t heap[HEAP_SIZE / 4];
+// Global heap memory and metadata (aligned to size_t / BlockMeta boundary)
+static size_t heap[HEAP_SIZE / sizeof(size_t)];
 static BlockMeta* heap_start = NULL;
 static BlockMeta* last_free_block = NULL;  // Cache the most recent free block
 static uint8_t initialized = 0;
@@ -46,9 +46,9 @@ static BlockMeta* get_meta_ptr(void* ptr) {
 }
 
 /**
- * Update max heap usage statistics (only for ENABLE_TEST)
+ * Update max heap usage statistics (only for ENABLE_HEAP_TEST)
  */
-#if ENABLE_TEST
+#if ENABLE_HEAP_TEST
 // Metadata structure for a memory block
 static size_t max_heap_usage = 0;
 static void update_max_heap_usage(void) {
@@ -110,8 +110,8 @@ void* my_malloc(size_t size) {
         return NULL;
     }
     
-    // Align requested size to 4-byte boundary
-    size_t aligned_size = ALIGN_UP_4(size);
+    // Align requested size to BlockMeta / size_t boundary
+    size_t aligned_size = ALIGN_UP(size);
     
     if (!initialized) {
         init_heap();
@@ -167,7 +167,7 @@ void* my_calloc(size_t nmemb, size_t size) {
         // Since ptr is 4-byte aligned and total_size is multiple of 4,
         // use uint32_t to initialize memory for better performance
         uint32_t* p = (uint32_t*)ptr;
-        size_t count = ALIGN_UP_4(total_size) / sizeof(uint32_t);
+        size_t count = ALIGN_UP(total_size) / sizeof(uint32_t);
         for (size_t i = 0; i < count; i++) {
             p[i] = 0;
         }
@@ -207,7 +207,7 @@ void my_free(void* ptr) {
     last_free_block = meta;
 }
 
-#if ENABLE_TEST
+#if ENABLE_HEAP_TEST
 typedef struct {
     size_t free_mem;
     size_t allocated_mem;

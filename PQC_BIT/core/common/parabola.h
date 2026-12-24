@@ -3,35 +3,55 @@
  * State Key Laboratory of Cyberspace Security Defense,
  * Institute of Information Engineering, CAS
  * School of Cyber Security, University of Chinese Academy of Sciences
+ *
+ * Full fixed-point integer direct paraboloid sampler (direct-parabola-fixed-grid).
  */
 #ifndef PARABOLA_H
 #define PARABOLA_H
 
 #include <stdint.h>
+#include "params.h"
 #include "polyvec.h"
 
-typedef struct {
-    /* Joint Q13 coordinates: y0 || ys || ye. */
-    int32_t coeffs[BIT_PARABOLA_BLOCKS][BIT_N];
-} bit_parabola_fixed;
+enum {
+    DIRECT_PAIRS = BIT_PARABOLA_DIM / 2,
+    DIRECT_KEYS = DIRECT_PAIRS + 1,
+    DIRECT_PAD = 1024,
+    DIRECT_DIM = BIT_PARABOLA_DIM,
+    DIRECT_SEED_BYTES = BIT_SEEDBYTES,
+    DIRECT_NONCES = 4,
+    DIRECT_LANE_ANGLES = (DIRECT_PAIRS / 8) * 11
+};
 
-/* One allocation per top-level operation; Gaussian batches retain the original
- * 127-candidate schedule. This storage can be reused after sampling returns. */
+#define DIRECT_GAMMA_SQ (UINT64_C(1) * BIT_GAMMA1 * BIT_GAMMA1)
+#define DIRECT_RADIUS2 (DIRECT_GAMMA_SQ + DIRECT_DIM / 4)
+
+/* Low-RAM single-workspace scratch for the direct fixed-grid sampler.
+ * Reused across attempts and overlaid with signing work buffers in sign.c. */
 typedef struct {
-    uint64_t samples[BIT_PARABOLA_DIM];
-    uint8_t signs[BIT_PARABOLA_DIM / 8];
+    uint32_t high[DIRECT_PAD];
+    uint64_t low[DIRECT_KEYS];
+    uint8_t packed_angles[4 * DIRECT_LANE_ANGLES];
+    union {
+        uint8_t lane_buf[1528];
+        int8_t ranks[DIRECT_PAIRS];
+    } aux;
 } bit_sampler_workspace;
-int bit_parabola_sample_fixed_ws(bit_parabola_fixed *y, const uint8_t *seed,
-                                 uint16_t *nonce, bit_sampler_workspace *scratch);
 
-/* Sample the joint paraboloid on the Q13 grid; return -1 on nonce exhaustion. */
-int bit_parabola_sample_fixed(bit_parabola_fixed *y, const uint8_t *seed, uint16_t *nonce);
-uint64_t bit_parabola_norm2_fixed(const bit_parabola_fixed *y);
-/* Joint response rejection with integer shifts c0, c_s and c_e.
- * mask holds the Q13 proposal. Return 1 to reject, 0 to accept,
- * or -1 on nonce exhaustion. */
-int bit_parabola_reject_response(const poly *c0, const polyvecl *c_s, const polyveck *c_e,
-                                 const bit_parabola_fixed *mask, const uint8_t *seed,
-                                 uint16_t *nonce);
+/* Execute one 4-nonce direct fixed-grid attempt.
+ * Returns 1 if accepted, 0 if rejected, or -1 on hash/XOF OP failure. */
+int bit_direct_attempt_ws(polyvecy *y, uint64_t *norm,
+                          const uint8_t seed[DIRECT_SEED_BYTES], uint16_t nonce,
+                          bit_sampler_workspace *scratch);
+
+/* Sample an integer mask and its exact squared norm using caller-provided
+ * workspace. Returns 0 on acceptance or -1 on nonce exhaustion / OP error. */
+int bit_direct_sample_mask_ws(polyvecy *y, uint64_t *norm,
+                              const uint8_t seed[DIRECT_SEED_BYTES], uint16_t *nonce,
+                              bit_sampler_workspace *scratch);
+
+/* Standalone helper allocating and wiping its own workspace. */
+int bit_direct_sample_mask(polyvecy *y, uint64_t *norm,
+                           const uint8_t seed[DIRECT_SEED_BYTES], uint16_t *nonce);
 
 #endif

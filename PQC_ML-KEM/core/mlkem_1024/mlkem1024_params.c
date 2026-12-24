@@ -1,0 +1,12 @@
+#include "params_def.h"
+#include "mlkem1024_params.h"
+#include "mlkem.h"
+
+#if ENABLE_MLKEM_1024
+struct Params const mlkem1024_params = {
+    .KYBER_K = MLKEM1024_KYBER_K,
+    .KYBER_ETA1 = MLKEM1024_KYBER_ETA1,
+    .KYBER_POLYCOMPRESSEDBYTES = MLKEM1024_KYBER_POLYCOMPRESSEDBYTES,
+    .KYBER_POLYVECCOMPRESSEDBYTES = MLKEM1024_KYBER_POLYVECCOMPRESSEDBYTES
+};
+#endif

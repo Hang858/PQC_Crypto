@@ -11,7 +11,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <stdlib.h>
-
+// #include "my_log.h"
 int polyvecl_sample_S1(polyvecl *v, const uint8_t *seed, uint16_t *nonce)
 {
     for (size_t i = 0; i < BIT_L; i++)
@@ -122,7 +122,12 @@ int poly_matrix_mul_vector_ntt_ws(polyveck *result, const poly_matrix_ntt *A_ntt
 
     for (int i = 0; i < BIT_K; i++) {
         if (poly_ntt_dot3_raw_ws(&acc, A_ntt->vec[i].vec, v_ntt->vec, scratch) != 0) return -1;
+#ifndef NTT_HARDWARE_IMPL
         if (poly_ntt_montgomery_lift_ws(&acc, scratch) != 0) return -1;
+#else
+        for (int i = 0; i < BIT_N; ++i) acc.coeffs[i] = acc.coeffs[i]%BIT_Q;
+#endif
+        // LOG_A("\r\npoly_matrix_mul_vector_ntt_ws acc ", &acc.coeffs , BIT_N*2);
         if (poly_from_ntt_inplace_ws(&result->vec[i], &acc, scratch) != 0) return -1;
     }
 
@@ -161,8 +166,13 @@ int polyveck_compute_w_ntt_ws(polyveck *w, const poly_matrix_ntt *A_0_ntt, const
         if (poly_ntt_basemul_raw_ws(&tmp_ntt, &b_ntt->vec[i], y0_ntt, scratch) != 0) return -1;
         for (int j = 0; j < BIT_N; j++) {
             w_ntt.coeffs[j] = (int16_t)((int32_t)w_ntt.coeffs[j] - tmp_ntt.coeffs[j]);
+            	w_ntt.coeffs[j] += BIT_Q;
         }
+#ifndef NTT_HARDWARE_IMPL
         if (poly_ntt_montgomery_lift_ws(&w_ntt, scratch) != 0) return -1;
+#else
+        for (int i = 0; i < BIT_N; ++i) w_ntt.coeffs[i] = w_ntt.coeffs[i]%BIT_Q;
+#endif
         if (poly_from_ntt_inplace_ws(&w->vec[i], &w_ntt, scratch) != 0) return -1;
     }
 
@@ -256,8 +266,13 @@ int polyveck_compute_w_hat_prime_ntt_ws(polyveck *w_hat_prime, const poly_matrix
         if (poly_ntt_basemul_raw_ws(&tmp_ntt, &public_ntt->vec[i], z0_ntt, scratch) != 0) return -1;
         for (int j = 0; j < BIT_N; j++) {
             acc.coeffs[j] = (int16_t)((int32_t)acc.coeffs[j] - tmp_ntt.coeffs[j]);
+            	acc.coeffs[j] += BIT_Q;
         }
+#ifndef NTT_HARDWARE_IMPL
         if (poly_ntt_montgomery_lift_ws(&acc, scratch) != 0) return -1;
+#else
+        for (int i = 0; i < BIT_N; ++i) acc.coeffs[i] = acc.coeffs[i]%BIT_Q;
+#endif
         if (poly_from_ntt_inplace_ws(&w_hat_prime->vec[i], &acc, scratch) != 0) return -1;
     }
 

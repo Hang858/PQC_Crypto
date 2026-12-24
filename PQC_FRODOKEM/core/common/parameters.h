@@ -1,6 +1,7 @@
 #ifndef PQC_FRODOKEM_PARAMETERS_H
 #define PQC_FRODOKEM_PARAMETERS_H
 
+#include "api.h"
 #include "frodokem_params.h"
 
 #define PARAMS_N (g_frodokem_params->n)
@@ -17,6 +18,11 @@
 #define BYTES_SEED_SE (g_frodokem_params->bytes_seed_se)
 #define BYTES_PKHASH (g_frodokem_params->bytes_pkhash)
 
+#undef CRYPTO_SECRETKEYBYTES
+#undef CRYPTO_PUBLICKEYBYTES
+#undef CRYPTO_BYTES
+#undef CRYPTO_CIPHERTEXTBYTES
+#undef CRYPTO_ALGNAME
 #define CRYPTO_SECRETKEYBYTES (g_frodokem_params->secretkeybytes)
 #define CRYPTO_PUBLICKEYBYTES (g_frodokem_params->publickeybytes)
 #define CRYPTO_BYTES (g_frodokem_params->bytes)

@@ -1,7 +1,7 @@
 #ifndef __SHA3_H__
 #define __SHA3_H__
 
-#define SHA3CHAIN_BASE_ADDR    0x40400000
+#define SHA3CHAIN_BASE_ADDR    0x40034000
 
 #define SCCFG_OFFSET        0x00
 #define SCCR_OFFSET         0x04

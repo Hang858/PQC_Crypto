@@ -2,8 +2,6 @@
 #ifndef BIT_API_INPUT_CHECKS_H
 #define BIT_API_INPUT_CHECKS_H
 
-#include "symmetric.h"
-
 /* Exercise invalid arguments without relying on the DRNG state. */
 static int test_api_input_validation(void)
 {

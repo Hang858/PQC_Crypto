@@ -1,0 +1,20 @@
+#include "params_def.h"
+#include "mldsa44_params.h"
+#include "mldsa.h"
+
+#if ENABLE_MLDSA_44
+struct Params const mldsa44_params = {
+    .K = MLDSA44_K,
+    .L = MLDSA44_L,
+    .ETA = MLDSA44_ETA,
+    .TAU = MLDSA44_TAU,
+    .BETA = MLDSA44_BETA,
+    .GAMMA1 = MLDSA44_GAMMA1,
+    .GAMMA2 = MLDSA44_GAMMA2,
+    .OMEGA = MLDSA44_OMEGA,
+    .CTILDEBYTES = MLDSA44_CTILDEBYTES,
+    .POLYZ_PACKEDBYTES = MLDSA44_POLYZ_PACKEDBYTES,
+    .POLYW1_PACKEDBYTES = MLDSA44_POLYW1_PACKEDBYTES,
+    .POLYETA_PACKEDBYTES = MLDSA44_POLYETA_PACKEDBYTES
+};
+#endif

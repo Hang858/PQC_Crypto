@@ -1,7 +1,9 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
-#include "operator_interface.h" 
+#include "operator_interface.h"
+
+#ifndef SHA3_HARDWARE_IMPL
 #include "sm3.h"
 #include "sha256.h"
 
@@ -393,46 +395,28 @@ int OP_hash_squeeze(uint8_t alg, void *s, int s_len, void *output, int output_le
  * @brief OP_hash 软件参考
  * 
  */
-int OP_hash(uint8_t alg, uint8_t mode, int n, const void *input, int input_len, uint8_t link_count, void *output) {
+int OP_hash(uint8_t alg, void *output, int n, const void *input, int input_len) {
     // 基础参数检查
-    if (input == NULL || output == NULL || input_len < 0 || n <= 0) {
-        return -1;
-    }
-    if (mode > 0) {
-        if (input_len<34) {
-            return -1;
-        }
-        // 哈希链模式
-        uint8_t *ptr=(uint8_t *)input;
-        uint8_t *hash=ptr+input_len-32;
-        uint8_t *addr=hash-1;
-        for (uint8_t i = 0; i < link_count; i++) {
-            if (OP_hash(alg, 0, n, input, input_len, 0, hash) != 0) {
-                return -1;
-            }
-            *addr = *addr+1;
-        }
-        // 最终输出结果
-        memcpy(output, hash, 32);
-        return 0;
+    if ((input == NULL && input_len != 0) || output == NULL || input_len < 0 || n <= 0) {
+        return OP_FAILURE;
     }
     if (alg == OP_ALG_SHA256) {
         // 调用 SHA-256 实现
         if (n != 32) {
-            return -1; // SHA-256 输出长度固定为32字节
+            return OP_FAILURE; // SHA-256 输出长度固定为32字节
         }
         SHA256_CTX ctx;
         SHA256_Init(&ctx);
         SHA256_Update(&ctx, input, input_len);
         SHA256_Final(output, &ctx);
-        return 0;       
+        return OP_SUCCESS;
     } else if (alg == OP_ALG_SM3) {
         // 调用 SM3 实现
         if (n != 32) {
-            return -1; // SM3 输出长度固定为32字节
+            return OP_FAILURE; // SM3 输出长度固定为32字节
         }
         SM3_256((unsigned char *)input, input_len, (unsigned char *)output);
-        return 0;
+        return OP_SUCCESS;
     }
 
     uint64_t s[25];
@@ -488,8 +472,59 @@ int OP_hash(uint8_t alg, uint8_t mode, int n, const void *input, int input_len, 
     pos = oph_absorb(s, pos, rate, in_ptr, (size_t)input_len);
     oph_finalize(s, pos, rate, padding);
     
-    pos = rate; 
+    pos = rate;
     oph_squeeze(out_ptr, (size_t)n, s, pos, rate);
 
     return 0;
 }
+
+static uint64_t g_soft_xof_state[OP_STATE_SIZE_SHA3 / sizeof(uint64_t)];
+static uint8_t  g_soft_xof_alg = 0U;
+
+int OP_xof_start(uint8_t alg, const void *prefix, uint32_t prefix_len,
+                 uint32_t tail, uint32_t tail_len)
+{
+    uint8_t tail_buf[4];
+    if (alg != OP_ALG_SHAKE128 && alg != OP_ALG_SHAKE256) {
+        return OP_FAILURE;
+    }
+    if ((prefix == NULL && prefix_len != 0U) || tail_len > 3U) {
+        return OP_FAILURE;
+    }
+    if (OP_hash_init(alg, g_soft_xof_state, (int)sizeof(g_soft_xof_state)) != OP_SUCCESS) {
+        return OP_FAILURE;
+    }
+    if (prefix_len != 0U &&
+        OP_hash_absorb(alg, g_soft_xof_state, (int)sizeof(g_soft_xof_state),
+                       prefix, (int)prefix_len) != OP_SUCCESS) {
+        return OP_FAILURE;
+    }
+    if (tail_len != 0U) {
+        for (uint32_t i = 0U; i < tail_len; ++i) {
+            tail_buf[i] = (uint8_t)(tail >> (8U * i));
+        }
+        if (OP_hash_absorb(alg, g_soft_xof_state, (int)sizeof(g_soft_xof_state),
+                           tail_buf, (int)tail_len) != OP_SUCCESS) {
+            return OP_FAILURE;
+        }
+    }
+    g_soft_xof_alg = alg;
+    return OP_SUCCESS;
+}
+
+int OP_xof_squeeze(void *out, uint32_t out_bytes, int async_next)
+{
+    (void)async_next;
+    if (g_soft_xof_alg == 0U) {
+        return OP_FAILURE;
+    }
+    if (out_bytes == 0U) {
+        return OP_SUCCESS;
+    }
+    return OP_hash_squeeze(g_soft_xof_alg, g_soft_xof_state,
+                           (int)sizeof(g_soft_xof_state), out, (int)out_bytes);
+}
+
+#else
+typedef int op_hash_hw_unused_t;
+#endif

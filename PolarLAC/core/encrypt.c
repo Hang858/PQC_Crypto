@@ -114,9 +114,7 @@ int32_t crypto_encrypt_keypair( unsigned char *pk, unsigned char *sk)
 	{
 		return -1;
 	}
-	kg(pk,sk);
-	
-	return 0;
+	return kg(pk,sk);
 }
 
 //key generation with seed
@@ -169,12 +167,15 @@ int32_t kg(unsigned char *pk, unsigned char *sk)
 
 	//generate seed
 	// random_bytes(seed,SEED_LEN);
-	OP_trng(seed, p->seed_len);
+	if (seed == NULL || OP_trng(seed, p->seed_len) != OP_SUCCESS) {
+		my_free(seed);
+		return -1;
+	}
 	//key generation with seed
-	kg_seed(pk,sk,seed);
+	int32_t result = kg_seed(pk,sk,seed);
 
 	my_free(seed);
-	return 0;
+	return result;
 }
 
 //************************************ encryption ************************************//

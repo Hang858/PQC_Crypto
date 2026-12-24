@@ -155,3 +155,15 @@ int FRODOKEM_crypto_kem_keypair_enc(frodokem_level_t level, uint8_t *ct, uint8_t
     }
     return FRODOKEM_crypto_kem_enc(level, ct, ss, pk);
 }
+
+int FRODOKEM_gen_keypair(frodokem_level_t level, uint8_t *pk, uint8_t *sk) {
+    return crypto_kem_keypair(level, pk, sk);
+}
+
+int FRODOKEM_enc(frodokem_level_t level, uint8_t *ct, uint8_t *ss, const uint8_t *pk) {
+    return crypto_kem_enc(level, ct, ss, pk);
+}
+
+int FRODOKEM_dec(frodokem_level_t level, uint8_t *ss, const uint8_t *ct, const uint8_t *sk) {
+    return crypto_kem_dec(level, ss, ct, sk);
+}

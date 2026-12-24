@@ -11,75 +11,40 @@ CFLAGS = -O3 -Wall -Wextra -Wpedantic -std=c99 -DUSE_HARDWARE_HASH \
 	-I$(INCLUDE_PATH) -I$(CORE_PATH) -I$(COMMON_PATH) \
 	-I$(TEST_PATH) -I. -Isoft
 
-COMMON_SRCS = encode kem matrix pke sample scloudplus_params aes_c fips202 random util
+COMMON_SRCS = encode kem matrix pack pke sample scloudplus_params fips202 random util
 PLATFORM_SRCS = op_hash op_matrix op_trng op_fpr sha256 sm3 endian
 LIB = libpqc_scloudplus.a
 TEST_EXE = test_scloudplus_ref
+KAT_EXE = verify_kat_scloudplus
 
 all: $(LIB)
 
 $(LIB): $(COMMON_SRCS:%=%.o) $(PLATFORM_SRCS:%=%.o)
 	$(AR) -r $@ $^
 
-encode.o:
-	$(CC) $(CFLAGS) -c $(COMMON_PATH)/encode.c -o $@
+%.o: $(COMMON_PATH)/%.c
+	$(CC) $(CFLAGS) -c $< -o $@
 
-kem.o:
-	$(CC) $(CFLAGS) -c $(COMMON_PATH)/kem.c -o $@
+%.o: soft/%.c
+	$(CC) $(CFLAGS) -c $< -o $@
 
-matrix.o:
-	$(CC) $(CFLAGS) -c $(COMMON_PATH)/matrix.c -o $@
+tests_main.o: $(TEST_PATH)/tests_main.c
+	$(CC) $(CFLAGS) -c $< -o $@
 
-pke.o:
-	$(CC) $(CFLAGS) -c $(COMMON_PATH)/pke.c -o $@
+verify_kat.o: $(TEST_PATH)/verify_kat.c
+	$(CC) $(CFLAGS) -c $< -o $@
 
-sample.o:
-	$(CC) $(CFLAGS) -c $(COMMON_PATH)/sample.c -o $@
-
-scloudplus_params.o:
-	$(CC) $(CFLAGS) -c $(COMMON_PATH)/scloudplus_params.c -o $@
-
-aes_c.o:
-	$(CC) $(CFLAGS) -c $(COMMON_PATH)/aes_c.c -o $@
-
-fips202.o:
-	$(CC) $(CFLAGS) -c $(COMMON_PATH)/fips202.c -o $@
-
-random.o:
-	$(CC) $(CFLAGS) -c $(COMMON_PATH)/random.c -o $@
-
-util.o:
-	$(CC) $(CFLAGS) -c $(COMMON_PATH)/util.c -o $@
-
-op_hash.o:
-	$(CC) $(CFLAGS) -c soft/op_hash.c -o $@
-
-op_matrix.o:
-	$(CC) $(CFLAGS) -c soft/op_matrix.c -o $@
-
-op_trng.o:
-	$(CC) $(CFLAGS) -c soft/op_trng.c -o $@
-
-op_fpr.o:
-	$(CC) $(CFLAGS) -c soft/op_fpr.c -o $@
-
-sha256.o:
-	$(CC) $(CFLAGS) -c soft/sha256.c -o $@
-
-sm3.o:
-	$(CC) $(CFLAGS) -c soft/sm3.c -o $@
-
-endian.o:
-	$(CC) $(CFLAGS) -c soft/endian.c -o $@
-
-tests_main.o:
-	$(CC) $(CFLAGS) -c $(TEST_PATH)/tests_main.c -o $@
+drng.o: $(TEST_PATH)/drng.c
+	$(CC) $(CFLAGS) -c $< -o $@
 
 $(TEST_EXE): $(LIB) tests_main.o
 	$(CC) $(CFLAGS) -o $@ tests_main.o $(LIB)
+
+$(KAT_EXE): $(COMMON_SRCS:%=%.o) op_hash.o op_matrix.o op_fpr.o sha256.o sm3.o endian.o verify_kat.o drng.o
+	$(CC) $(CFLAGS) -o $@ $^
 
 test: $(TEST_EXE)
 	./$(TEST_EXE)
 
 clean:
-	rm -f *.o *.a $(TEST_EXE)
+	rm -f *.o *.a $(TEST_EXE) $(KAT_EXE)

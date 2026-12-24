@@ -1,6 +1,11 @@
 #include "randombytes.h"
 #include "operator_interface.h"
+#ifdef BIT_LEGACY_DIRECT
 #include "symmetric.h"
+#else
+#include "../direct/ct.h"
+#define bit_secure_zero bit_zeroize
+#endif
 #include <limits.h>
 #include <stdint.h>
 

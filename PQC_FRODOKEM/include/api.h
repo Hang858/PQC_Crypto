@@ -14,4 +14,9 @@ int crypto_kem_keypair(frodokem_level_t level, uint8_t *pk, uint8_t *sk);
 int crypto_kem_enc(frodokem_level_t level, uint8_t *ct, uint8_t *ss, const uint8_t *pk);
 int crypto_kem_dec(frodokem_level_t level, uint8_t *ss, const uint8_t *ct, const uint8_t *sk);
 
+
+int FRODOKEM_gen_keypair(frodokem_level_t level, uint8_t *pk, uint8_t *sk);
+int FRODOKEM_enc(frodokem_level_t level, uint8_t *ct, uint8_t *ss, const uint8_t *pk);
+int FRODOKEM_dec(frodokem_level_t level, uint8_t *ss, const uint8_t *ct, const uint8_t *sk);
+
 #endif

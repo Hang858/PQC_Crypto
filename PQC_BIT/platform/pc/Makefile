@@ -1,6 +1,16 @@
 CC ?= cc
 AR ?= ar
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Wpedantic
+PROFILE ?= fixed
+ifeq ($(PROFILE),fixed)
+BUILD ?= build-fixed
+LDLIBS += -lm
+ifeq ($(OS),Windows_NT)
+LDLIBS += -lbcrypt
+endif
+include ../direct.mk
+else ifeq ($(PROFILE),legacy)
+CPPFLAGS += -DBIT_LEGACY_DIRECT
 CPPFLAGS += -I../../include -I../../core/common -I. -Isoft
 LDLIBS += -lm
 ifeq ($(OS),Windows_NT)
@@ -99,3 +109,6 @@ clean:
 -include $(addprefix $(BUILD)/mem/,$(addsuffix .d,$(MODULES)))
 .PHONY: FORCE
 FORCE:
+else
+$(error PROFILE must be fixed or legacy)
+endif

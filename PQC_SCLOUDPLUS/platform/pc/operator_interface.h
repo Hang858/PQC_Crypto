@@ -1,254 +1,305 @@
 /**
- * 更新时间： 2026-01-12 14:31
- * @file operator_interface.h
- * @brief 硬件算子抽象接口汇总，用于软件团队适配算法工作。
- * * 依据《硬件算子汇总》文档整理。
+ * @file    operator_interface.h
+ * @brief   PQC 统一算子抽象层接口（OP_* v2，精简 6 + 6 + 6 正交原语）
+ *
+ * 架构边界与调用约定：
+ *   1. 算法核心层（core/）仅包含本头文件并仅通过 OP_* 算子接口访问硬件/软件能力，
+ *      严禁直接包含底层驱动头文件或访问硬件寄存器 / MMIO；
+ *   2. 开启硬件加速宏（SHA3_HARDWARE_IMPL / NTT_HARDWARE_IMPL / MAT_HARDWARE_IMPL）时，
+ *      本头文件通过 static inline 零开销绑定算法无关底层驱动，无额外调用或数据拷贝；
+ *      关闭对应宏时自动链接 soft/ 下的等价参考实现；
+ *   3. 全部算子采用显式固定参数的标准 C 函数原型（无可变参数宏分发），
+ *      硬件路径对常量参数在编译期完成折叠，零额外开销；
+ *   4. 所有返回状态码的 OP_* 接口统一返回 OP_SUCCESS (0) / OP_FAILURE (-1)。
  */
 
 #ifndef OPERATOR_INTERFACE_H
 #define OPERATOR_INTERFACE_H
 
+#ifndef HARDWARE_DRIVER_H
+#define HARDWARE_DRIVER_H
+#endif
+
 #include <stdint.h>
 #include <stddef.h>
+
+#if defined(__has_include)
+#  if __has_include("my_config.h")
+#    include "my_config.h"
+#  elif __has_include("config.h")
+#    include "config.h"
+#  endif
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ==========================================================================
+ * 通用状态码、算法标识与上下文大小常量
+ * ========================================================================== */
+#define OP_SUCCESS          0
+#define OP_FAILURE          (-1)
+
+#define OP_ALG_SHA256       1
+#define OP_ALG_SM3          2
+#define OP_ALG_SHAKE256     3
+#define OP_ALG_SHAKE128     4
+#define OP_ALG_SHA3_256     5
+#define OP_ALG_SHA3_384     6
+#define OP_ALG_SHA3_512     7
+#define OP_ALG_SHA3_224     8
+
+#define OP_STATE_SIZE_SM3   104
+#define OP_STATE_SIZE_SHA3  208
+
+#if defined(windows) || defined(_WIN32) || defined(_WIN64) || \
+    defined(LINUX) || defined(__linux__) || defined(__linux) || defined(__APPLE__)
 #include <stdlib.h>
+#define ABORT_IF_FAIL(x) do { if ((x) != OP_SUCCESS) { abort(); } } while (0)
+#else
+#define ABORT_IF_FAIL(x) ((void)(x))
+#endif
 
- /* --- 宏定义与常量 --- */
+/* ==========================================================================
+ * 一、哈希 / XOF 算子（6 原语）
+ *   1. OP_hash(alg, out, out_len, in, in_len)
+ *   2. OP_hash_init(alg, state, state_len)
+ *   3. OP_hash_absorb(alg, state, state_len, in, in_len)
+ *   4. OP_hash_squeeze(alg, state, state_len, out, out_len)
+ *   5. OP_xof_start(alg, prefix, prefix_len, tail, tail_len)
+ *      — 短种子（< 速率块）直通启动（默认异步，喂完即返回；无尾字节时 tail/tail_len 传 0）
+ *   6. OP_xof_squeeze(out, out_bytes, async_next)
+ *      — XOF 直挤（非末次调用 out_bytes 须为速率块整数倍；async_next = 0 同步，1 预取下一块）
+ * ========================================================================== */
+#ifdef SHA3_HARDWARE_IMPL
 
-//待补充
-#define OP_SUCCESS 0
-#define OP_FAILURE -1
+#include "sha3_interface.h"
 
-#define MAX_NTT_OMEGA_COUNT 8  // 最大支持8个旋转因子（4个正变换，4个逆变换）
+static inline int OP_hash(uint8_t alg, void *out, int out_len, const void *in, int in_len)
+{
+    return (sha3_hash(alg, (const uint8_t *)in, (uint32_t)in_len,
+                      (uint8_t *)out, (uint32_t)out_len) == SHA3_OK)
+         ? OP_SUCCESS : OP_FAILURE;
+}
 
-//1:SHA256; 2:SM3  3:SHAKE256; 待定：4:SHAKE128; 5:SHA3-256; 6: SHA3-384; 7: SHA3-512
-#define OP_ALG_SHA256   1
-#define OP_ALG_SM3      2
-#define OP_ALG_SHAKE128 4
-#define OP_ALG_SHAKE256 3
-#define OP_ALG_SHA3_256 5
-#define OP_ALG_SHA3_384 6
-#define OP_ALG_SHA3_512 7
+static inline int OP_hash_init(uint8_t alg, void *state, int state_len)
+{
+    return (sha3_init(alg, state, (uint32_t)state_len) == SHA3_OK)
+         ? OP_SUCCESS : OP_FAILURE;
+}
 
-#define OP_MODE_NORMAL 0
-#define OP_MODE_LMS 1
-#define OP_MODE_SPHINCS 2
+static inline int OP_hash_absorb(uint8_t alg, void *state, int state_len,
+                                 const void *in, int in_len)
+{
+    return (sha3_absorb(alg, state, (uint32_t)state_len,
+                        (const uint8_t *)in, (uint32_t)in_len) == SHA3_OK)
+         ? OP_SUCCESS : OP_FAILURE;
+}
 
-#define ABORT_IF_FAIL(x) if ((x) != OP_SUCCESS) { \
-        abort(); \
-    } \
+static inline int OP_hash_squeeze(uint8_t alg, void *state, int state_len,
+                                  void *out, int out_len)
+{
+    return (sha3_squeeze(alg, state, (uint32_t)state_len,
+                         (uint8_t *)out, (uint32_t)out_len) == SHA3_OK)
+         ? OP_SUCCESS : OP_FAILURE;
+}
 
-/* --- fpr 浮点类型：IEEE-754 binary64 的 64-bit 整数表示 --- */
-typedef double op_fpr_t;
+static inline int OP_xof_start(uint8_t alg, const void *prefix, uint32_t prefix_len,
+                               uint32_t tail, uint32_t tail_len)
+{
+    return (sha3_xof_start(alg, prefix, prefix_len, tail, tail_len) == SHA3_OK)
+         ? OP_SUCCESS : OP_FAILURE;
+}
 
- /* --- 硬件算子接口声明 --- */
- /**
- * @brief 算子1.0. 初始化
- * @param omega  输入：旋转因子数组 (count个旋转因子，每个旋转因子包含256个 32-bit 元素，前面是所有的正变换旋转因子，后面是所有的逆变换旋转因子)
- * @param count 输入：旋转因子的个数（2的倍数，正变换和逆变换使用的旋转因子不同，最多支持8个旋转因子）
- * @param q      输入：模数(参考8380417)
- * @param inv_q  输入：q^(-1)模2^32
- * @param inv_n  输入：256^(-1)模q
- * @param k      输入：剩余层数（0,, 1, 2, 3）
- * @return       0: 成功; -1: 失败。
- */
-int OP_ntt256_init(const int32_t *omega, int32_t count, int32_t q, int32_t inv_q, int32_t inv_n, int32_t k);
+static inline int OP_xof_squeeze(void *out, uint32_t out_bytes, int async_next)
+{
+    return (sha3_xof_squeeze(out, out_bytes, async_next) == SHA3_OK)
+         ? OP_SUCCESS : OP_FAILURE;
+}
 
+#else
 
- /**
- * @brief 算子1.1. 正向数论变换 (NTT)  
- * * 将多项式从时域转换到频域。
- * * 待定：分解到倒数第三层，或者增加参数动态确定停止层数。
- * 
- * @param a_out  输出：变换后的系数数组 (256个 32-bit 元素)
- * @param a_in   输入：待变换的多项式系数数组 (256个 32-bit 元素)
- * @param omega_index 输入：选择使用的旋转因子索引 (0 到 count/2 - 1)
- * @return       0: 成功; -1: 失败。
- */
-int OP_ntt256(int32_t a_out[256], const int32_t a_in[256], int omega_index);
+int OP_hash(uint8_t alg, void *out, int out_len, const void *in, int in_len);
+int OP_hash_init(uint8_t alg, void *state, int state_len);
+int OP_hash_absorb(uint8_t alg, void *state, int state_len, const void *in, int in_len);
+int OP_hash_squeeze(uint8_t alg, void *state, int state_len, void *out, int out_len);
+int OP_xof_start(uint8_t alg, const void *prefix, uint32_t prefix_len,
+                 uint32_t tail, uint32_t tail_len);
+int OP_xof_squeeze(void *out, uint32_t out_bytes, int async_next);
 
+#endif /* SHA3_HARDWARE_IMPL */
 
-/**
- * @brief 算子1.2. 逆数论变换 (INTT)  
- * * 将多项式从频域转换回时域。
- * 
- * @param a_out  输出：恢复后的时域多项式 (256个 32-bit 元素)
- * @param a_in   输入：频域多项式系数 (256个 32-bit 元素)
- * @param omega_index 输入：选择使用的旋转因子索引 (count/2 到 count - 1)
- * @return       0: 成功; -1: 失败。
- */
-int OP_intt256(int32_t a_out[256], const int32_t a_in[256], int omega_index);
+/* ==========================================================================
+ * 二、槽位式 NTT 算子（6 原语）
+ *   1. OP_ntt_init(cfg)
+ *   2. OP_ntt_load(slot, src)
+ *   3. OP_ntt_store(dst, slot)
+ *   4. OP_ntt_op(op, slot_a, slot_b, slot_res, async)
+ *      — 一元操作（NTT / INTT）slot_b 传 0；async = 0 同步等待，1 异步非阻塞
+ *   5. OP_ntt_wait()
+ *   6. OP_ntt_clear(num_slots)               — 0 表示清全片槽位
+ * ========================================================================== */
+typedef enum {
+    OP_NTT_FWD  = 0,  /* 正向数论变换 (NTT) */
+    OP_NTT_INV  = 1,  /* 逆向数论变换 (INTT) */
+    OP_NTT_PWM7 = 2,  /* 7 层分段逐点乘 */
+    OP_NTT_PWM8 = 3,  /* 8 层逐点乘 */
+    OP_NTT_ADD  = 4,  /* 频域多项式加 */
+    OP_NTT_SUB  = 5   /* 频域多项式减 */
+} op_ntt_op_t;
 
+#ifdef NTT_HARDWARE_IMPL
 
-/**
- * @brief 算子1.3. 多项式乘 (CWM - Coefficient-Wise Multiplication)
- * * 在频域对两个多项式进行对应系数模乘。
- * 
- * @param c_out  输出：点乘结果多项式  (n个 32-bit 元素)
- * @param a_in   输入：多项式 A 的频域表示 (n个 32-bit 元素)
- * @param b_in   输入：多项式 B 的频域表示 (n个 32-bit 元素)
- * @param n      输入：维数(最大 1024)
- * @param q      输入：模数(最长 31bit)
- * @param k      输入：剩余层数（硬件支持0, 1; 软件实现2, 3）
- * @return       0: 成功; -1: 失败。
- */
-int OP_cwm(int32_t *c_out, const int32_t *a_in, const int32_t *b_in, int32_t n, int32_t q, int32_t k);
+#include "ntt_ll_drv.h"
 
+typedef ntt_ll_cfg_t op_ntt_cfg_t;
 
+static inline int OP_ntt_init(const op_ntt_cfg_t *cfg)
+{
+    return (ntt_ll_init(cfg) == NTT_SUCCESS) ? OP_SUCCESS : OP_FAILURE;
+}
 
-/**
- * @brief 算子2. 矩阵乘法 8x8 (mod q)
- * * Z = X * Y mod q, q 为 2 的次幂
- * @param z_out  输出：8x8 矩阵
- * @param x_in   输入：8x8 矩阵
- * @param y_in   输入：8x8 矩阵
- * @param q      输入：模数 (2 的次幂)
- * @return       0: 成功; -1: 失败。
- */
-int OP_matrix_mul_8x8(uint16_t z_out[8][8], const uint16_t x_in[8][8], const uint16_t y_in[8][8], uint16_t q);
+static inline int OP_ntt_load(uint32_t slot, const void *src)
+{
+    return (ntt_ll_load(slot, src) == NTT_SUCCESS) ? OP_SUCCESS : OP_FAILURE;
+}
 
+static inline int OP_ntt_store(void *dst, uint32_t slot)
+{
+    return (ntt_ll_store(dst, slot) == NTT_SUCCESS) ? OP_SUCCESS : OP_FAILURE;
+}
 
-/**
- * @brief 算子3.1 单包哈希
- * 
- * @param alg        输入：决定使用的哈希算法类型。(1:SHA256; 2:SM3  3:SHAKE256; 待定：4:SHAKE128; 5:SHA3-256; 6: SHA3-384; 7: SHA3-512)
- * 
- * @param mode       输入：决定使用的哈希算法模式。(0:普通； 1:哈希链)
- * 
- * 注意：哈希链模式下只支持 SM3 和 SHAKE256
- * 
- * @param n          输入：输出哈希值的长度 (字节)。(SHAKE算法支持任意字节，算法待定，例如：SHAKE256最大输出1000字节，其他算法不大于算法固定输出长度)
- * @param input      输入：待哈希的数据缓冲区指针。
- * @param input_len  输入：待哈希数据的长度 (字节)。
- * @param link_count    输入：哈希链模式下哈希次数。(仅哈希链使用，其他默认0)
- * @param output     输出：存储哈希结果的缓冲区指针。
- * @return           0: 成功; -1: 失败。
- */
-int OP_hash(uint8_t alg, uint8_t mode, int n, const void *input, int input_len, uint8_t link_count, void *output);
+static inline int OP_ntt_op(op_ntt_op_t op, uint32_t slot_a,
+                            uint32_t slot_b, uint32_t slot_res, int async)
+{
+    if (ntt_ll_start((uint32_t)op, slot_a, slot_b, slot_res) != NTT_SUCCESS) {
+        return OP_FAILURE;
+    }
+    return async ? OP_SUCCESS
+                 : ((ntt_ll_wait() == NTT_SUCCESS) ? OP_SUCCESS : OP_FAILURE);
+}
 
-/**
- * @brief 算子3.2 多包哈希初始化（软件实现：清0）
- * 
- * @param alg        输入：决定使用的哈希算法类型。(1:SHA256; 2:SM3  3:SHAKE256; 待定：4:SHAKE128; 5:SHA3-256; 6: SHA3-384; 7: SHA3-256)
- * @param s      输入/输出：哈希的状态。
- * @param s_len      输入：哈希的状态的长度 (字节)。
- * @return           0: 成功; -1: 失败。
- */
-int OP_hash_init(uint8_t alg, void *s, int s_len);
-/**
- * @brief 算子3.3 多包哈希海绵吸收函数（可以多次调用）
- * 
- * @param alg        输入：决定使用的哈希算法类型。(1:SHA256; 2:SM3  3:SHAKE256; 待定：4:SHAKE128; 5:SHA3-256; 6: SHA3-384; 7: SHA3-256)
- * @param s      输入/输出：哈希的状态。
- * @param s_len      输入：哈希的状态的长度 (字节)。
- * @param input      输入：待哈希的数据缓冲区指针。
- * @param input_len  输入：待哈希数据的长度 (字节)。
- * @return           0: 成功; -1: 失败。
-  */
-int OP_hash_absorb(uint8_t alg, void *s, int s_len, const void *input, int input_len);
-/**
- * @brief 算子3.4 多包哈希输出函数（SHAKE可以多次调用，其他算法只能调用一次）
- * 
- * @param alg        输入：决定使用的哈希算法类型。(1:SHA256; 2:SM3  3:SHAKE256; 待定：4:SHAKE128; 5:SHA3-256; 6: SHA3-384; 7: SHA3-256)
- * @param s      输入/输出：哈希的状态。
- * @param s_len      输入：哈希的状态的长度 (字节)。
- * @param output     输出：存储哈希结果的缓冲区指针。
- * @param output_len      输入：存储哈希结果的缓冲区的长度 (字节)。
- * @return           0: 成功; -1: 失败。
-  */
-int OP_hash_squeeze(uint8_t alg, void *s, int s_len, void *output, int output_len);
+static inline int OP_ntt_wait(void)
+{
+    return (ntt_ll_wait() == NTT_SUCCESS) ? OP_SUCCESS : OP_FAILURE;
+}
 
+static inline void OP_ntt_clear(uint32_t num_slots)
+{
+    ntt_ll_clear(num_slots);
+}
 
+#else
 
- /**
- * @brief 算子4. 硬件随机数生成  (拒绝均匀采样)
- * 内部实现：
- * 调用硬件TRNG模块，生成真随机数作为种子；
- * 基于该种子，生成伪随机数。
- * 
- * @param buffer  输出：存储随机数的缓冲区。
- * @param size    输入：需要获取的随机数长度。
- * @return        0: 成功; -1: 硬件故障/熵源不足。
- * 待定：接口是否直接调用硬件TRNG模块？
- * 待定：试点算法未定
- */
+typedef struct {
+    const uint32_t *omega;       /* 硬件旋转因子表指针（软实现忽略） */
+    uint32_t        omega_words; /* 旋转因子表字数（32-bit 字） */
+    uint32_t        mod_q;       /* 模数 q */
+    uint16_t        degree;      /* 多项式阶数（256 / 512 / 1024） */
+    uint8_t         layers;      /* 变换层数（5 / 6 / 7 / 8） */
+    uint8_t         elem_bits;   /* 系数位宽（16 / 32） */
+    uint8_t         param_d;     /* 硬件约简参数 D（8..16） */
+} op_ntt_cfg_t;
+
+int  OP_ntt_init(const op_ntt_cfg_t *cfg);
+int  OP_ntt_load(uint32_t slot, const void *src);
+int  OP_ntt_store(void *dst, uint32_t slot);
+int  OP_ntt_op(op_ntt_op_t op, uint32_t slot_a, uint32_t slot_b, uint32_t slot_res, int async);
+int  OP_ntt_wait(void);
+void OP_ntt_clear(uint32_t num_slots);
+
+#endif /* NTT_HARDWARE_IMPL */
+
+/* ==========================================================================
+ * 三、8×8 矩阵乘法算子（6 原语）
+ *   1. OP_mat8x8_set_q(q)                    — q == 0 表示模 2^16
+ *   2. OP_mat8x8_load(slot, src, stride)     — OP_MAT_A / OP_MAT_B / OP_MAT_B_T（连续块 stride 传 8）
+ *   3. OP_mat8x8_load_row(slot, row, v0..v7) — 单行 8 元素直写 A/B（供压缩矩阵解包直写）
+ *   4. OP_mat8x8_start()                     — 启动 8×8 矩阵乘（可与 CPU/SHAKE 重叠）
+ *   5. OP_mat8x8_wait()                      — 等待计算完成（有界超时）
+ *   6. OP_mat8x8_read_c_acc(dst, stride)     — 原地累加读出 C（连续块 stride 传 8）
+ * ========================================================================== */
+typedef enum {
+    OP_MAT_A   = 0,  /* 装载左矩阵 A（行主序） */
+    OP_MAT_B   = 1,  /* 装载右矩阵 B（行主序） */
+    OP_MAT_B_T = 2   /* 装载右矩阵 B（输入列主序，直接按转置写入） */
+} op_mat_slot_t;
+
+#ifdef MAT_HARDWARE_IMPL
+
+#include "mat_mul_driver.h"
+
+static inline int OP_mat8x8_set_q(uint16_t q)
+{
+    return (mat_mul_set_q(q) == 0) ? OP_SUCCESS : OP_FAILURE;
+}
+
+static inline void OP_mat8x8_load(op_mat_slot_t slot, const uint16_t *src, size_t stride)
+{
+    if (slot == OP_MAT_A) {
+        mat_mul_load_a(src, stride);
+    } else if (slot == OP_MAT_B) {
+        mat_mul_load_b(src, stride);
+    } else {
+        mat_mul_load_b_T(src, stride);
+    }
+}
+
+static inline void OP_mat8x8_load_row(op_mat_slot_t slot, uint32_t row,
+                                      uint16_t v0, uint16_t v1, uint16_t v2, uint16_t v3,
+                                      uint16_t v4, uint16_t v5, uint16_t v6, uint16_t v7)
+{
+    if (slot == OP_MAT_A) {
+        mat_mul_load_a_row(row, v0, v1, v2, v3, v4, v5, v6, v7);
+    } else {
+        mat_mul_load_b_row(row, v0, v1, v2, v3, v4, v5, v6, v7);
+    }
+}
+
+static inline void OP_mat8x8_start(void)
+{
+    mat_mul_start_fast();
+}
+
+static inline int OP_mat8x8_wait(void)
+{
+    return (mat_mul_wait_done_fast() == 0) ? OP_SUCCESS : OP_FAILURE;
+}
+
+static inline void OP_mat8x8_read_c_acc(uint16_t *dst, size_t stride)
+{
+    mat_mul_read_c_acc(dst, stride);
+}
+
+#else
+
+int  OP_mat8x8_set_q(uint16_t q);
+void OP_mat8x8_load(op_mat_slot_t slot, const uint16_t *src, size_t stride);
+void OP_mat8x8_load_row(op_mat_slot_t slot, uint32_t row,
+                        uint16_t v0, uint16_t v1, uint16_t v2, uint16_t v3,
+                        uint16_t v4, uint16_t v5, uint16_t v6, uint16_t v7);
+void OP_mat8x8_start(void);
+int  OP_mat8x8_wait(void);
+void OP_mat8x8_read_c_acc(uint16_t *dst, size_t stride);
+
+#endif /* MAT_HARDWARE_IMPL */
+
+/* ==========================================================================
+ * 四、随机数与浮点算子（保留既有正交接口）
+ * ========================================================================== */
 int OP_trng(void *buffer, int size);
 
-
-/**
- * @brief 算子5. 有限域运算
- *  0: 模加        C=(a+b) mod n
- *  1: 模减        C=(a-b) mod n
- *  2: 模乘        C=(a*b) mod n
- *  3: 模幂        C=a^b   mod n
- *  4: 模逆        C=a^(-1)mod n
- * @param c_out    输出：结果 C (大整数，数组表示，小端字节序)
- * @param opr 输入：运算类型 (0: 模加；1: 模减；2: 模乘；3: 模幂；4：模逆)
- * @param a_in     输入：底数 a (大整数，数组表示，小端字节序)
- * @param b_in     输入：指数 b (大整数，数组表示，小端字节序)
- * @param n_in     输入：模数 n (大整数，数组表示，小端字节序，软件实现仅需支持5*2^248-1、65*2^376-1、27*2^500-1)
- * @param len      输入：大整数的长度，每个数组有多少个 64-bit 元素
- * @return         0: 成功; -1: 失败。
- */
-int OP_finite_field(uint64_t *c_out, uint8_t opr, const uint64_t *a_in, const uint64_t *b_in, const uint64_t *n_in, int len);
-
-
-/**
- * @brief 算子6.1 浮点加法
- * * 计算 a + b
- * @param a   输入：加数 a (双精度)
- * @param b   输入：加数 b (双精度)
- * @param out 输出：结果 a + b (双精度)
- * @return    0: 成功; -1: 失败。
- */
+typedef double op_fpr_t;
 int OP_fpr_add(op_fpr_t a, op_fpr_t b, op_fpr_t *out);
-
-/**
- * @brief 算子6.2 浮点减法
- * * 计算 a - b
- * @param a   输入：被减数 a (双精度)
- * @param b   输入：减数 b (双精度)
- * @param out 输出：结果 a - b (双精度)
- * @return    0: 成功; -1: 失败。
- */
 int OP_fpr_sub(op_fpr_t a, op_fpr_t b, op_fpr_t *out);
-
-/**
- * @brief 算子6.3 浮点乘法
- * * 计算 a * b
- * @param a   输入：乘数 a (双精度)
- * @param b   输入：乘数 b (双精度)
- * @param out 输出：结果 a * b (双精度)
- * @return    0: 成功; -1: 失败。
- */
 int OP_fpr_mul(op_fpr_t a, op_fpr_t b, op_fpr_t *out);
-
-/**
- * @brief 算子6.4 浮点除法
- * * 计算 a / b
- * @param a   输入：被除数 a (双精度)
- * @param b   输入：除数 b (双精度)
- * @param out 输出：结果 a / b (双精度)
- * @return    0: 成功; -1: 失败。
- */
 int OP_fpr_div(op_fpr_t a, op_fpr_t b, op_fpr_t *out);
-
-/**
- * @brief 算子6.5 浮点平方根
- * * 计算 sqrt(a), a >= 0
- * @param a   输入：被开方数 a (双精度, 必须 >= 0)
- * @param out 输出：结果 sqrt(a) (双精度)
- * @return    0: 成功; -1: 失败。
- */
 int OP_fpr_sqrt(op_fpr_t a, op_fpr_t *out);
-
-/**
- * @brief 算子6.6 浮点比较
- * * 判断 a < b
- * @param a   输入：左操作数 a (双精度)
- * @param b   输入：右操作数 b (双精度)
- * @param out 输出：1 如果 a < b，否则 0
- * @return    0: 成功; -1: 失败。
- */
 int OP_fpr_lt(op_fpr_t a, op_fpr_t b, uint8_t *out);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* OPERATOR_INTERFACE_H */

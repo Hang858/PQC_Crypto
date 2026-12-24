@@ -1,6 +1,9 @@
 #include "api.h"
 #include "memory_probe.h"
 #include "operator_interface.h"
+#ifndef OP_NTT_WORK_RAM_BYTES
+#define OP_NTT_WORK_RAM_BYTES (sizeof(void *))
+#endif
 #include <stdio.h>
 #include <string.h>
 #define REQUIRE(c) do { if (!(c)) { fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#c); return 1; } } while (0)

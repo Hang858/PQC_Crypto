@@ -11,6 +11,7 @@
 #include "params.h"
 #include "polyvec.h"
 #include "randombytes.h"
+#include "gaussian_integer_response.h"
 #include "packing.h"
 #include "sample.h"
 #include "sign.h"
@@ -20,8 +21,9 @@
 
 /* Allocations are per operation; all buffers are wiped on every exit.
  * The signing phase union is reused only after the previous phase is dead.
- * Cached matrix and Q13 mask never overlap sampler scratch. The encoded key
- * stays with the caller; decoded secrets are reloaded after each sample. */
+ * Cached matrix, integer mask candidate and its squared norm never overlap
+ * sampler scratch. The encoded key stays with the caller; decoded secrets
+ * are reloaded after each sample. */
 typedef struct {
     poly_matrix_ntt A_0_ntt;
     polyvecl_ntt s_0_ntt;
@@ -37,7 +39,11 @@ typedef struct {
 typedef struct {
     poly_matrix_ntt A_0_ntt;
     polyveck_ntt public_ntt;
-    bit_parabola_fixed mask;
+    /* y is dead after the accepted response/tail copies, so codec reuses it. */
+    union {
+        polyvecy y;
+        bit_codec_workspace codec;
+    } candidate;
     union {
         bit_sampler_workspace sampling;
         struct {
@@ -46,8 +52,6 @@ typedef struct {
                 bit_ntt_workspace ntt;
                 struct { polyvecl s_0; polyveck e; } decoded;
             } secret;
-            /* y is dead after the accepted response/tail copies. */
-            union { polyvecy y; bit_codec_workspace codec; } candidate;
             polyveck w, w1;
             poly c_poly;
             union {
@@ -58,6 +62,7 @@ typedef struct {
             unsigned char hash_input[BIT_MESSAGEBYTES + BIT_POLYVECK_W1_BYTES];
         } work;
     } phase;
+    uint64_t mask_norm;
 } sign_workspace;
 _Static_assert(sizeof(sign_workspace) <= 27968, "signing workspace exceeds RAM allocation budget");
 
@@ -194,18 +199,17 @@ int bit_sig_sign(unsigned char *sk, unsigned long long sk_len_bytes, const unsig
                      message_hash, BIT_MESSAGEBYTES) != 0)
         goto cleanup;
 
-
     uint16_t nonce_y = 0;
-    if (polyvecy_sample_mask_q13_ws(&ws->phase.work.candidate.y, &ws->mask, temp_seed_y, &nonce_y, &ws->phase.sampling) != 0)
+    if (polyvecy_sample_mask_ws(&ws->candidate.y, &ws->mask_norm, temp_seed_y, &nonce_y, &ws->phase.sampling) != 0)
         goto cleanup;
 
     uint32_t sign_iter = 0;
     while (1) {
         if (++sign_iter > BIT_SIGN_MAX_ITERS)
             goto cleanup;
-        if (polyvecy_y1_to_ntt_ws(&ws->phase.work.temps.ntt.y1_ntt, &ws->phase.work.candidate.y, &ws->phase.work.secret.ntt) != 0) goto cleanup;
-        if (poly_to_ntt_ws(&ws->phase.work.temps.ntt.y0_ntt, &ws->phase.work.candidate.y.vec[0], &ws->phase.work.secret.ntt) != 0) goto cleanup;
-        if (polyveck_compute_w_ntt_ws(&ws->phase.work.w, &ws->A_0_ntt, &ws->public_ntt, &ws->phase.work.temps.ntt.y1_ntt, &ws->phase.work.temps.ntt.y0_ntt, &ws->phase.work.candidate.y, &ws->phase.work.secret.ntt) != 0) goto cleanup;
+        if (polyvecy_y1_to_ntt_ws(&ws->phase.work.temps.ntt.y1_ntt, &ws->candidate.y, &ws->phase.work.secret.ntt) != 0) goto cleanup;
+        if (poly_to_ntt_ws(&ws->phase.work.temps.ntt.y0_ntt, &ws->candidate.y.vec[0], &ws->phase.work.secret.ntt) != 0) goto cleanup;
+        if (polyveck_compute_w_ntt_ws(&ws->phase.work.w, &ws->A_0_ntt, &ws->public_ntt, &ws->phase.work.temps.ntt.y1_ntt, &ws->phase.work.temps.ntt.y0_ntt, &ws->candidate.y, &ws->phase.work.secret.ntt) != 0) goto cleanup;
 
         polyveck_highbits(&ws->phase.work.w1, &ws->phase.work.w);
         /* Sampling reuses this phase, so restore the prefix for every attempt. */
@@ -236,19 +240,13 @@ int bit_sig_sign(unsigned char *sk, unsigned long long sk_len_bytes, const unsig
         /* Apply one global sign to every block of (c, c*s0, c*e). */
         polyvecl_mul_challenge_no_reduce(&ws->phase.work.temps.proposal.c_s, &ws->phase.work.secret.decoded.s_0, &c_sparse);
         polyveck_mul_challenge_no_reduce(&ws->phase.work.temps.proposal.shift, &ws->phase.work.secret.decoded.e, &c_sparse);
-        poly_add_no_reduce(&ws->phase.work.candidate.y.vec[0], &ws->phase.work.candidate.y.vec[0], &ws->phase.work.c_poly);
 
-        for (int i = 0; i < BIT_L; i++) {
-            poly_add_no_reduce(&ws->phase.work.candidate.y.vec[1 + i], &ws->phase.work.candidate.y.vec[1 + i], &ws->phase.work.temps.proposal.c_s.vec[i]);
-        }
-
-        for (int i = 0; i < BIT_K; i++) {
-            poly_add_no_reduce(&ws->phase.work.candidate.y.vec[1 + BIT_L + i], &ws->phase.work.candidate.y.vec[1 + BIT_L + i],
-                               &ws->phase.work.temps.proposal.shift.vec[i]);
-        }
-
-        rejection = bit_parabola_reject_response(&ws->phase.work.c_poly, &ws->phase.work.temps.proposal.c_s, &ws->phase.work.temps.proposal.shift,
-                                                 &ws->mask, temp_seed_y, &nonce_y);
+        /* Integer bimodal response rejection: updates y += (c, c*s0, c*e) in place. */
+        rejection = bit_gauss_integer_reject_response(&ws->candidate.y, ws->mask_norm,
+                                                      &ws->phase.work.c_poly,
+                                                      &ws->phase.work.temps.proposal.c_s,
+                                                      &ws->phase.work.temps.proposal.shift,
+                                                      temp_seed_y, &nonce_y);
         if (rejection < 0)
             goto cleanup;
         if (rejection != 0) {
@@ -261,14 +259,14 @@ int bit_sig_sign(unsigned char *sk, unsigned long long sk_len_bytes, const unsig
         }
 
         for (int i = 0; i < BIT_L + 1; i++) {
-            ws->phase.work.temps.accepted.response.vec[i] = ws->phase.work.candidate.y.vec[i];
+            ws->phase.work.temps.accepted.response.vec[i] = ws->candidate.y.vec[i];
         }
         for (int i = 0; i < BIT_K; i++) {
-            ws->phase.work.temps.accepted.tail.vec[i] = ws->phase.work.candidate.y.vec[1 + BIT_L + i];
+            ws->phase.work.temps.accepted.tail.vec[i] = ws->candidate.y.vec[1 + BIT_L + i];
         }
 
         polyveck_make_hint(&ws->phase.work.w1, &ws->phase.work.w1, &ws->phase.work.w, &ws->phase.work.temps.accepted.tail,
-                          &ws->phase.work.c_poly, b_val);
+                           &ws->phase.work.c_poly, b_val);
 
         /* TIMECOP assumes these candidates public, including later rejections. */
         BIT_CT_HAETAE_PUBLIC(&ws->phase.work.temps.accepted.response, sizeof ws->phase.work.temps.accepted.response);
@@ -279,13 +277,13 @@ int bit_sig_sign(unsigned char *sk, unsigned long long sk_len_bytes, const unsig
         }
 
         /* Reject unsupported tails and oversized entropy streams. */
-        if (pack_sig_ws(sig, &ws->phase.work.temps.accepted.response, &ws->phase.work.w1, challenge, &ws->phase.work.candidate.codec) != 0) {
+        if (pack_sig_ws(sig, &ws->phase.work.temps.accepted.response, &ws->phase.work.w1, challenge, &ws->candidate.codec) != 0) {
             goto retry;
         }
 
         break;
     retry:;
-        if (polyvecy_sample_mask_q13_ws(&ws->phase.work.candidate.y, &ws->mask, temp_seed_y, &nonce_y, &ws->phase.sampling) != 0)
+        if (polyvecy_sample_mask_ws(&ws->candidate.y, &ws->mask_norm, temp_seed_y, &nonce_y, &ws->phase.sampling) != 0)
             goto cleanup;
     }
     status = 0;
@@ -352,7 +350,7 @@ int bit_sig_verify(const unsigned char *sig, unsigned long long siglen, const un
     }
 
     if (polyveck_compute_w_hat_prime_ntt_ws(&ws->w_hat_prime, &ws->A_0_ntt, &ws->public_ntt, &ws->z1_tail_ntt, &ws->z0_ntt,
-                                     &ws->z1.vec[0], &ws->c_poly, &ws->phase.ntt) != 0) goto cleanup;
+                                            &ws->z1.vec[0], &ws->c_poly, &ws->phase.ntt) != 0) goto cleanup;
 
     polyveck_compute_w_prime(&ws->w_hat_prime, &ws->w_hat_prime, &ws->h);
 

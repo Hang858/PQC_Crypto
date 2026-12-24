@@ -6,6 +6,7 @@
 #ifndef BIT_BENCH_PRODUCTION
 #include "drng.h"
 #endif
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,11 +71,21 @@ int main(int argc, char **argv)
     if (argc == 3 && strcmp(argv[1], "--verify") == 0) return verify_file(argv[2], NULL);
     if (argc == 4 && strcmp(argv[1], "--resign") == 0) return verify_file(argv[2], argv[3]);
     FILE *f = argc == 3 && strcmp(argv[1], "--emit") == 0 ? fopen(argv[2], "wb") : NULL;
-    if (argc > 1) REQUIRE(f != NULL);
+    unsigned long repetitions = 1;
+    if (argc == 3 && strcmp(argv[1], "--repeat") == 0) {
+        char *end;
+        errno = 0;
+        repetitions = strtoul(argv[2], &end, 10);
+        REQUIRE(argv[2][0] >= '0' && argv[2][0] <= '9' && *end == '\0' &&
+                errno == 0 && repetitions > 0 && repetitions <= 10000);
+    } else if (argc > 1) {
+        REQUIRE(f != NULL);
+    }
     uint8_t pk[BIT_PUBLICKEYBYTES], sk[BIT_SECRETKEYBYTES], sig[BIT_SIGNBYTES], msg[512], seed[64];
     unsigned long long pl, sl, zl;
     uint64_t kt = 0, st = 0, vt = 0, t;
-    for (unsigned k = 0; k < KEYS; ++k) {
+    for (unsigned long run = 0; run < repetitions * KEYS; ++run) {
+        unsigned k = (unsigned)run;
         for (size_t i = 0; i < sizeof(seed); ++i) seed[i] = (uint8_t)(i + 31 * k + 0xa5);
 #ifndef BIT_BENCH_PRODUCTION
         REQUIRE(init_random_number(&drng_algorithm, seed, sizeof(seed)) == 0);
@@ -103,7 +114,9 @@ int main(int argc, char **argv)
         }
     }
     if (f) REQUIRE(fclose(f) == 0);
+    const double keygens = (double)repetitions * KEYS;
+    const double signatures = keygens * SIGNATURES;
     printf("{\"keygen_ns\":%.3f,\"sign_ns\":%.3f,\"verify_ns\":%.3f}\n",
-           (double)kt / KEYS, (double)st / (KEYS * SIGNATURES), (double)vt / (KEYS * SIGNATURES));
+           (double)kt / keygens, (double)st / signatures, (double)vt / signatures);
     return 0;
 }

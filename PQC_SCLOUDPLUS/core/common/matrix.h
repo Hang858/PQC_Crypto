@@ -1,13 +1,13 @@
-#ifndef _SCLOUDPLUS_MATRIX_H_
-#define _SCLOUDPLUS_MATRIX_H_
+#ifndef SCLOUDPLUS_MATRIX_H
+#define SCLOUDPLUS_MATRIX_H
+
 #include <stdint.h>
 
-void scloudplus_add(uint16_t *in0, uint16_t *in1, int len, uint16_t *out);
+void mat_add(const uint16_t *lhs, const uint16_t *rhs, int len, uint16_t *out);
+void mat_sub(const uint16_t *lhs, const uint16_t *rhs, int len, uint16_t *out);
+int mul_as_e(const uint8_t *seedA, const uint16_t *S, const uint16_t *E, uint16_t *B);
+int mul_sa_e(const uint8_t *seedA, const uint16_t *S, const uint16_t *E, uint16_t *C);
+int mul_sb_e(const uint16_t *S, const uint16_t *B, const uint16_t *E, uint16_t *out);
+int mul_cs(const uint16_t *C, const uint16_t *S, uint16_t *out);
 
-void scloudplus_sub(uint16_t *in0, uint16_t *in1, int len, uint16_t *out);
-
-void scloudplus_mul_cs(uint16_t *C, uint16_t *S, uint16_t *out);
-
-void scloudplus_mul_add_sb_e(const uint16_t *S, const uint16_t *B,
-							 const uint16_t *E, uint16_t *out);
 #endif

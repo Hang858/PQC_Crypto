@@ -104,11 +104,10 @@ uint32_t shake256_hash_chain(uint8_t level, void* input, uint32_t input_len, uin
     {
         return SHA3_ERR_INVALID_LEN;
     }
-   
-    sha3_reg_write(SCSR_OFFSET, 0);
-    while(0!= sha3_reg_read(SCSR_OFFSET));
+   //Support multiple squeeze and first to clr start
     sha3_reg_write(SCCFG_OFFSET, SCCFG_SHA3_CLR);
     while(0!= sha3_reg_read(SCCFG_OFFSET));
+   //Support multiple squeeze and first to clr end
 
     sha3_reg_write(SCMR_OFFSET, SCMR_CHAIN_SEL | SCMR_SHAKE256);
     sha3_reg_write(SCITERCNT_OFFSET, link_count);

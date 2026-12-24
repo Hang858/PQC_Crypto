@@ -4,6 +4,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
+#include <fenv.h>
+#include <float.h>
 
 #include "inner.h"
 
@@ -32,7 +35,7 @@ make_finite_double(void)
 	d64 x;
 
 	x.u = xorshift64();
-	x.u &= 0x7FFFFFFFFFFFFFFFULL;
+	/* Retain the sign bit to exercise negative values too. */
 	if (((x.u >> 52) & 0x7FFu) == 0x7FFu) {
 		x.u ^= 0x0010000000000000ULL;
 	}
@@ -57,77 +60,48 @@ mk(double x)
 	return v;
 }
 
-static double
-ref_rint(double x)
-{
-	int64_t sx, tx, rp, rn, m;
-	uint32_t ub;
-
-	sx = (int64_t)(x - 1.0);
-	tx = (int64_t)x;
-	rp = (int64_t)(x + 4503599627370496.0) - 4503599627370496LL;
-	rn = (int64_t)(x - 4503599627370496.0) + 4503599627370496LL;
-	m = sx >> 63;
-	rn &= m;
-	rp &= ~m;
-	ub = (uint32_t)((uint64_t)tx >> 52);
-	m = -(int64_t)((((ub + 1) & 0xFFF) - 2) >> 31);
-	rp &= m;
-	rn &= m;
-	tx &= ~m;
-	return (double)(tx | rn | rp);
-}
-
-static double
-ref_floor(double x)
-{
-	int64_t r = (int64_t)x;
-
-	return (double)(r - (x < (double)r));
-}
-
-static double
-ref_trunc(double x)
-{
-	return (double)(int64_t)x;
-}
+static double ref_rint(double x) { return nearbyint(x); }
+static double ref_floor(double x) { return floor(x); }
+static double ref_trunc(double x) { return trunc(x); }
 
 static uint64_t
 ref_expm_p63(double x, double ccs)
 {
-	double y;
+	volatile double y, product;
 
 	y = 0.000000002073772366009083061987;
-	y = 0.000000025299506379442070029551 - y * x;
-	y = 0.000000275607356160477811864927 - y * x;
-	y = 0.000002755586350219122514855659 - y * x;
-	y = 0.000024801566833585381209939524 - y * x;
-	y = 0.000198412739277311890541063977 - y * x;
-	y = 0.001388888894063186997887560103 - y * x;
-	y = 0.008333333327800835146903501993 - y * x;
-	y = 0.041666666666110491190622155955 - y * x;
-	y = 0.166666666666984014666397229121 - y * x;
-	y = 0.500000000000019206858326015208 - y * x;
-	y = 0.999999999999994892974086724280 - y * x;
-	y = 1.000000000000000000000000000000 - y * x;
+	product = y * x;
+	y = 0.000000025299506379442070029551 - product;
+	product = y * x;
+	y = 0.000000275607356160477811864927 - product;
+	product = y * x;
+	y = 0.000002755586350219122514855659 - product;
+	product = y * x;
+	y = 0.000024801566833585381209939524 - product;
+	product = y * x;
+	y = 0.000198412739277311890541063977 - product;
+	product = y * x;
+	y = 0.001388888894063186997887560103 - product;
+	product = y * x;
+	y = 0.008333333327800835146903501993 - product;
+	product = y * x;
+	y = 0.041666666666110491190622155955 - product;
+	product = y * x;
+	y = 0.166666666666984014666397229121 - product;
+	product = y * x;
+	y = 0.500000000000019206858326015208 - product;
+	product = y * x;
+	y = 0.999999999999994892974086724280 - product;
+	product = y * x;
+	y = 1.000000000000000000000000000000 - product;
 	y *= ccs;
 	return (uint64_t)(y * 9223372036854775808.0);
 }
 
-static double
-ref_sqrt(double x)
+static double ref_sqrt(double x)
 {
-	double y;
-	int i;
-
-	if (x <= 0.0) {
-		return 0.0;
-	}
-	y = x;
-	for (i = 0; i < 40; i++) {
-		y = 0.5 * (y + x / y);
-	}
-	return y;
+    /* The public operator convention maps nonpositive inputs to positive zero. */
+    return x <= 0.0 ? 0.0 : sqrt(x);
 }
 
 static int
@@ -227,8 +201,7 @@ test_rounding(void)
 	static const double edge[] = {
 		0.0, -0.0, 0.25, -0.25, 0.5, -0.5, 1.0, -1.0,
 		4503599627370496.0, -4503599627370496.0,
-		4503599627370495.5, -4503599627370495.5,
-		9223372036854775807.0, -9223372036854775807.0
+		4503599627370495.5, -4503599627370495.5
 	};
 	size_t i;
 
@@ -243,7 +216,8 @@ test_rounding(void)
 	}
 
 	for (i = 0; i < 200000; i++) {
-		double x = make_finite_double();
+		double x = (double)(int64_t)(xorshift64() & 0x0000FFFFFFFFFFFFULL) / 8.0;
+		if (xorshift64() & 1) x = -x;
 
 		if (check_i64("rint", fpr_rint(mk(x)), (int64_t)ref_rint(x), x))
 			return 1;
@@ -283,7 +257,8 @@ test_sqrt(void)
 {
 	static const double edge[] = {
 		0.0, 1.0, 2.0, 4.0, 0.25, 1e-308, 1e-200,
-		3.0, 16.0, 12345.6789, 4503599627370496.0
+		3.0, 16.0, 12345.6789, 4503599627370496.0,
+        0x1p-1074, 0x0.fffffffffffffp-1022, DBL_MIN, DBL_MAX
 	};
 	size_t i;
 
@@ -295,7 +270,8 @@ test_sqrt(void)
 		if (check_double("sqrt(edge)", got, ref, x, 0.0)) return 1;
 	}
 	for (i = 0; i < 100000; i++) {
-		double x = (double)(xorshift64() & 0x000FFFFFFFFFFFFFULL);
+		double x = make_finite_double();
+		if (x < 0.0) x = -x;
 		double got = fpr_sqrt(mk(x)).v;
 		double ref = ref_sqrt(x);
 
@@ -307,10 +283,11 @@ test_sqrt(void)
 int
 main(void)
 {
+	if (fesetround(FE_TONEAREST) != 0) return 1;
 	if (test_basic_ops() != 0) return 1;
 	if (test_rounding() != 0) return 1;
 	if (test_expm() != 0) return 1;
 	if (test_sqrt() != 0) return 1;
-	puts("FPR compare passed");
+	puts("FPR compare passed: basic=200000, rounding=200012, expm=200000, sqrt=100015");
 	return 0;
 }

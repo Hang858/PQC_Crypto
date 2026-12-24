@@ -1,233 +1,148 @@
-/* TEST ONLY: independent shared generic OP reference. */
+/* TEST ONLY: independent Montgomery-based OP_ntt_* v2 reference (q=7681, N=256, 8 layers). */
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
 #include "operator_interface.h"
+#include "ntt_roots32.h"
 
+#define REF_Q     7681
+#define REF_INV_Q (-1954291199)
+#define REF_INV_N 1912
+#define REF_SLOTS 16U
 
-// 全局变量和状态可以在这里定义
-int32_t g_ntt_omega[MAX_NTT_OMEGA_COUNT * 256]={0}; // 存储逆旋转因子
-int32_t g_ntt_count=0;      // 存储逆旋转因子数组长度
-int32_t g_ntt_q=0;          // 存储模数
-int32_t g_ntt_inv_q=0;
-int32_t g_ntt_inv_n=0;
-int32_t g_ntt_k=0;          // 存储剩余层数
+static int16_t g_slots[REF_SLOTS][256];
+static uint8_t g_ready = 0U;
 
-
- /* --- 硬件算子接口实现 --- */
-/**
- * @brief 算子1.0. 初始化
- * @param omega  输入：旋转因子数组 (count个旋转因子，每个旋转因子包含256个 32-bit 元素，前面是所有的正变换旋转因子，后面是所有的逆变换旋转因子)
- * @param count 输入：旋转因子的个数（2的倍数，正变换和逆变换使用的旋转因子不同，最多支持8个旋转因子）
- * @param q      输入：模数(参考8380417)
- * @param inv_q  输入：q^(-1)模2^32
- * @param inv_n  输入：256^(-1)模q
- * @param k      输入：剩余层数（0,, 1, 2, 3）
- * @return       0: 成功; -1: 失败。
- */
-int real_OP_ntt256_init(const int32_t *omega, int32_t count, int32_t q, int32_t inv_q, int32_t inv_n, int32_t k)
+static int32_t mont_reduce(int64_t a)
 {
-    int i;
-    if (omega==NULL||count<=0||count>MAX_NTT_OMEGA_COUNT||k<0||k>3) return OP_FAILURE;
-    for(i=0;i<256*count;i++) g_ntt_omega[i]=omega[i];
-    g_ntt_count = count;
-    g_ntt_q = q;
-    g_ntt_inv_n = inv_n;
-    g_ntt_inv_q = inv_q;
-    g_ntt_k = k;
+    int64_t m = (a * (int64_t)REF_INV_Q) & 0xFFFFFFFFLL;
+    int64_t r = (a - m * (int64_t)REF_Q) >> 32;
+    r += (r >> 31) & REF_Q;
+    return (int32_t)r;
+}
+
+int real_OP_ntt_init(const op_ntt_cfg_t *cfg)
+{
+    g_ready = 0U;
+    if (cfg == NULL || cfg->degree != 256U || cfg->mod_q != (uint32_t)REF_Q ||
+        cfg->layers != 8U || cfg->elem_bits != 16U) {
+        return OP_FAILURE;
+    }
+    g_ready = 1U;
     return OP_SUCCESS;
 }
 
-//补充函数：Montgomery映射函数，输入64bit乘积a，输出32bit整数r，满足r = a * Beta^{-1} mod q，其中Beta=2^{32}
-static int32_t MontgomeryReduce(int64_t a, int32_t q, int32_t inv_q)
+int real_OP_ntt_load(uint32_t slot, const void *src)
 {
-    int64_t t;
-    int64_t m,r;
-    int64_t beta = 1ULL << 32;
-    m = a * inv_q;
-    m=m&(beta -1);  // m mod β
-    t = m * q;
-    r = a - t;
-    r >>= 32; // r in thr range of (-Q, Q)
-    r = r + ((r >> 31) & q); // Ensure r is in the range of (0, Q)
-    return (int32_t)r;
+    if (!g_ready || src == NULL || slot >= REF_SLOTS) {
+        return OP_FAILURE;
+    }
+    memcpy(g_slots[slot], src, sizeof(g_slots[slot]));
+    return OP_SUCCESS;
 }
- /**
- * @brief 算子1.1. 正向数论变换 (NTT)
- * * 将多项式从时域转换到频域。
- * * 待定：分解到倒数第三层，或者增加参数动态确定停止层数。
- *
- * @param a_out  输出：变换后的系数数组 (256个 32-bit 元素)
- * @param a_in   输入：待变换的多项式系数数组 (256个 32-bit 元素)
- * @param omega_index 输入：选择使用的旋转因子索引 (0 到 count/2 - 1)
- * @return       0: 成功; -1: 失败。
- */
-int real_OP_ntt256(int32_t a_out[256], const int32_t a_in[256], int omega_index)
+
+int real_OP_ntt_store(void *dst, uint32_t slot)
 {
-    if(a_in == NULL)
-    {
-        return -1; //错误处理：输入指针为空
+    if (!g_ready || dst == NULL || slot >= REF_SLOTS) {
+        return OP_FAILURE;
+    }
+    memcpy(dst, g_slots[slot], sizeof(g_slots[slot]));
+    return OP_SUCCESS;
+}
+
+int real_OP_ntt_op(op_ntt_op_t op, uint32_t slot_a, uint32_t slot_b, uint32_t slot_res, int async)
+{
+    int32_t a[256], b[256];
+    (void)async;
+    if (!g_ready || slot_a >= REF_SLOTS || slot_res >= REF_SLOTS) {
+        return OP_FAILURE;
+    }
+    if ((op == OP_NTT_PWM8 || op == OP_NTT_ADD || op == OP_NTT_SUB) && slot_b >= REF_SLOTS) {
+        return OP_FAILURE;
     }
 
-    int t,m,i,j,s,e;
-    int32_t U=0,V=0,S;
-    t=256;
-    int end_level = 256 >> g_ntt_k;
-    int start_index = omega_index<<(8-g_ntt_k);
-    for(i=0;i<256;i++)
-        a_out[i]=a_in[i];
-    for(m=1;m<end_level;m<<=1)
-    {
-        t=(t>>1);
-        for(i=0;i<m;i++)
-        {
-            s=(i*t)<<1;
-            e=s+t;
-            S=g_ntt_omega[start_index +m+i]; //单位根通过初始化操作预先存储在omega数组中
-            for(j=s;j<e;j++)
-            {
-                U=a_out[j];
-                V=a_out[j+t];
+    for (int i = 0; i < 256; ++i) {
+        int32_t v = g_slots[slot_a][i] % REF_Q;
+        if (v < 0) v += REF_Q;
+        a[i] = v;
+    }
 
-                V=MontgomeryReduce((int64_t)V*(int64_t)S, g_ntt_q, g_ntt_inv_q);
-
-                //Map each coefficient to its standard representation.
-                a_out[j]=U+V-g_ntt_q;
-                a_out[j] = a_out[j] + ((a_out[j]>>31)&g_ntt_q);
-
-                a_out[j+t]=U-V;
-                a_out[j+t] = a_out[j+t] + ((a_out[j+t]>>31)&g_ntt_q);
+    if (op == OP_NTT_FWD) {
+        int t = 256;
+        for (int m = 1; m < 256; m <<= 1) {
+            t >>= 1;
+            for (int i = 0; i < m; ++i) {
+                int s = (i * t) << 1;
+                int32_t w = bit_ntt_roots32[m + i];
+                for (int j = s; j < s + t; ++j) {
+                    int32_t u = a[j];
+                    int32_t v = mont_reduce((int64_t)a[j + t] * (int64_t)w);
+                    int32_t sum = u + v - REF_Q;
+                    a[j] = sum + ((sum >> 31) & REF_Q);
+                    int32_t diff = u - v;
+                    a[j + t] = diff + ((diff >> 31) & REF_Q);
+                }
             }
         }
-    }
-
-    return 0;
-}
-
-
-/**
- * @brief 算子1.2. 逆数论变换 (INTT)
- * * 将多项式从频域转换回时域。
- *
- * @param a_out  输出：恢复后的时域多项式 (256个 32-bit 元素)
- * @param a_in   输入：频域多项式系数 (256个 32-bit 元素)
- * @param omega_index 输入：选择使用的旋转因子索引 (count/2 到 count - 1)
- * @return       0: 成功; -1: 失败。
- */
-int real_OP_intt256(int32_t a_out[256], const int32_t a_in[256], int omega_index)
-{
-    if(a_in == NULL)
-    {
-        return -1; //错误处理：输入指针为空
-    }
-
-    int t,m,i,j,s,e,h;
-    int32_t U=0,V=0,S;
-
-    for(i=0;i<256;i++)
-        a_out[i]=a_in[i];
-
-    t = 1 << g_ntt_k;
-    int begin_level = 256 >> g_ntt_k;
-    int start_index = omega_index*(256>>g_ntt_k);
-
-    for (m = begin_level; m > 1; m >>= 1)
-    {
-        s=0;
-        h=m>>1;
-        for(i=0;i<h;i++)
-        {
-            e=s+t;
-            S=g_ntt_omega[start_index + h+i]; //单位根通过初始化操作预先存储在omega数组中
-            for(j=s;j<e;j++)
-            {
-                U=a_out[j];
-                V=a_out[j+t];
-
-                 // Update the first element of the butterfly
-                a_out[j] = (U + V - g_ntt_q);
-                a_out[j] = a_out[j] + ((a_out[j] >> 31) & g_ntt_q); // Ensure the result is in the range (0, Q)
-
-                // Update the second element of the butterfly using Montgomery reduction
-                a_out[j + t] = MontgomeryReduce((int64_t)(U - V) * (int64_t)S, g_ntt_q, g_ntt_inv_q);
+    } else if (op == OP_NTT_INV) {
+        int t = 1;
+        for (int m = 256; m > 1; m >>= 1) {
+            int s = 0;
+            int h = m >> 1;
+            for (int i = 0; i < h; ++i) {
+                int32_t w = bit_ntt_roots32[256 + h + i];
+                for (int j = s; j < s + t; ++j) {
+                    int32_t u = a[j];
+                    int32_t v = a[j + t];
+                    int32_t sum = u + v - REF_Q;
+                    a[j] = sum + ((sum >> 31) & REF_Q);
+                    a[j + t] = mont_reduce((int64_t)(u - v) * (int64_t)w);
+                }
+                s += 2 * t;
             }
-            s=s+2*t;
+            t <<= 1;
         }
-        t*=2;
+        for (int i = 0; i < 256; ++i) {
+            a[i] = mont_reduce((int64_t)a[i] * (int64_t)REF_INV_N);
+        }
+    } else if (op == OP_NTT_PWM8) {
+        for (int i = 0; i < 256; ++i) {
+            int32_t bv = g_slots[slot_b][i] % REF_Q;
+            if (bv < 0) bv += REF_Q;
+            b[i] = bv;
+            a[i] = mont_reduce((int64_t)a[i] * (int64_t)b[i]);
+        }
+    } else if (op == OP_NTT_ADD) {
+        for (int i = 0; i < 256; ++i) {
+            int32_t bv = g_slots[slot_b][i] % REF_Q;
+            if (bv < 0) bv += REF_Q;
+            int32_t sum = a[i] + bv - REF_Q;
+            a[i] = sum + ((sum >> 31) & REF_Q);
+        }
+    } else if (op == OP_NTT_SUB) {
+        for (int i = 0; i < 256; ++i) {
+            int32_t bv = g_slots[slot_b][i] % REF_Q;
+            if (bv < 0) bv += REF_Q;
+            int32_t diff = a[i] - bv;
+            a[i] = diff + ((diff >> 31) & REF_Q);
+        }
+    } else {
+        return OP_FAILURE;
     }
 
-    for(i=0;i<256;i++) //归一化处理
-    {
-        a_out[i] = MontgomeryReduce((int64_t)a_out[i]* (int64_t)g_ntt_inv_n, g_ntt_q, g_ntt_inv_q); // Final Montgomery reduction to ensure standard representation
+    for (int i = 0; i < 256; ++i) {
+        g_slots[slot_res][i] = (int16_t)a[i];
     }
-
-
-    return 0;
+    return OP_SUCCESS;
 }
 
-/**
- * @brief 算子1.3. 多项式乘 (CWM - Coefficient-Wise Multiplication)
- * * 在频域对两个多项式进行对应系数模乘。
- *
- * @param c_out  输出：点乘结果多项式  (n个 32-bit 元素)
- * @param a_in   输入：多项式 A 的频域表示 (n个 32-bit 元素)
- * @param b_in   输入：多项式 B 的频域表示 (n个 32-bit 元素)
- * @param n      输入：维数(最大 1024)
- * @param q      输入：模数(最长 31bit)
- * @param k      输入：剩余层数（硬件支持0, 1; 软件实现2, 3）
- * @return       0: 成功; -1: 失败。
- */
-int real_OP_cwm(int32_t *c_out, const int32_t *a_in, const int32_t *b_in, int32_t n, int32_t q, int32_t k)
+int real_OP_ntt_wait(void)
 {
-    int i, j;
-    if (k == 0) {
-        for (i = 0; i < n; i++)
-        {
-            c_out[i] = MontgomeryReduce((int64_t)a_in[i] * (int64_t)b_in[i], q, g_ntt_inv_q);
-        }
-    }
-    else if (k == 1) {
-        for (i = 0, j = 0; i < n - 3; i += 4, j++)
-        {
-            const int64_t r = g_ntt_omega[(n >> 2) + j];
+    return OP_SUCCESS;
+}
 
-            /* ---------- 第一对 ---------- */
-            int64_t a0 = a_in[i];
-            int64_t a1 = a_in[i + 1];
-            int64_t s0 = b_in[i];
-            int64_t s1 = b_in[i + 1];
-
-            int64_t t00 = a0 * s0;                     // < Q^2
-            int64_t t11 = a1 * s1;                     // < Q^2
-            int64_t t11r = MontgomeryReduce(t11, q, g_ntt_inv_q) * r; // < Q^2
-
-            c_out[i] = MontgomeryReduce(t00 + t11r, q, g_ntt_inv_q);
-
-            int64_t t01 = a0 * s1;
-            int64_t t10 = a1 * s0;
-
-            c_out[i + 1] = MontgomeryReduce(t01 + t10, q, g_ntt_inv_q);
-
-            /* ---------- 第二对 ---------- */
-            int64_t a2 = a_in[i + 2];
-            int64_t a3 = a_in[i + 3];
-            int64_t s2 = b_in[i + 2];
-            int64_t s3 = b_in[i + 3];
-
-            int64_t u22 = a2 * s2;
-            int64_t u33 = a3 * s3;
-            int64_t u33r = MontgomeryReduce(u33, q, g_ntt_inv_q) * r;
-
-            c_out[i + 2] = MontgomeryReduce(u22 - u33r, q, g_ntt_inv_q);
-
-            int64_t u23 = a2 * s3;
-            int64_t u32 = a3 * s2;
-
-            c_out[i + 3] = MontgomeryReduce(u23 + u32, q, g_ntt_inv_q);
-        }
-    }
-    // else if(k==2)
-    //     basemul4t4(c_out, a_in, b_in, omega);
-    // else if(k==3)
-    //     basemul8t8(c_out, a_in, b_in, omega);
-    else
-        return -1; //错误处理：不支持的k值
-    return 0;
+void real_OP_ntt_clear(uint32_t num_slots)
+{
+    uint32_t n = (num_slots == 0U || num_slots > REF_SLOTS) ? REF_SLOTS : num_slots;
+    memset(g_slots, 0, n * sizeof(g_slots[0]));
 }

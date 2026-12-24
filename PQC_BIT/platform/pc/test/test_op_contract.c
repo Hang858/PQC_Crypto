@@ -16,19 +16,25 @@ int OP_trng(void *out, int len)
     return trng_failure ? -1 : get_random_number(&drng_algorithm, out,
                                                  (unsigned long long)len * 8ULL);
 }
-int real_OP_hash(uint8_t, uint8_t, int, const void *, int, uint8_t, void *);
+int real_OP_hash(uint8_t, void *, int, const void *, int);
 int real_OP_hash_init(uint8_t, void *, int);
 int real_OP_hash_absorb(uint8_t, void *, int, const void *, int);
 int real_OP_hash_squeeze(uint8_t, void *, int, void *, int);
+int real_OP_xof_start(uint8_t, const void *, uint32_t, uint32_t, uint32_t);
+int real_OP_xof_squeeze(void *, uint32_t, int);
 static int fail(void) { return ++calls == fail_at; }
-int OP_hash(uint8_t a, uint8_t m, int n, const void *in, int len, uint8_t c, void *out)
-{ return fail() ? -1 : real_OP_hash(a, m, n, in, len, c, out); }
+int OP_hash(uint8_t a, void *out, int n, const void *in, int len)
+{ return fail() ? -1 : real_OP_hash(a, out, n, in, len); }
 int OP_hash_init(uint8_t a, void *s, int n)
 { return fail() ? -1 : real_OP_hash_init(a, s, n); }
 int OP_hash_absorb(uint8_t a, void *s, int n, const void *in, int len)
 { return fail() ? -1 : real_OP_hash_absorb(a, s, n, in, len); }
 int OP_hash_squeeze(uint8_t a, void *s, int n, void *out, int len)
 { return fail() ? -1 : real_OP_hash_squeeze(a, s, n, out, len); }
+int OP_xof_start(uint8_t a, const void *p, uint32_t plen, uint32_t tail, uint32_t tlen)
+{ return fail() ? -1 : real_OP_xof_start(a, p, plen, tail, tlen); }
+int OP_xof_squeeze(void *out, uint32_t len, int async_next)
+{ return fail() ? -1 : real_OP_xof_squeeze(out, len, async_next); }
 #define REQUIRE(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
 
 static int test_api_errors(void)

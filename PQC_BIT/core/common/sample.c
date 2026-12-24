@@ -6,34 +6,15 @@
 #include <immintrin.h>
 #endif
 
-int16_t bit_round_q13_to_i16(int32_t x)
+int polyvecy_sample_mask_ws(polyvecy *y, uint64_t *norm, const uint8_t *seed,
+                            uint16_t *nonce, bit_sampler_workspace *scratch)
 {
-    return (x + (int32_t)(BIT_PARABOLA_SCALE >> 1)) >> BIT_PARABOLA_FRAC_BITS;
+    return bit_direct_sample_mask_ws(y, norm, seed, nonce, scratch);
 }
 
-int polyvecy_sample_mask_q13_ws(polyvecy *y, bit_parabola_fixed *y_q13, const uint8_t *seed,
-                             uint16_t *nonce, bit_sampler_workspace *scratch)
+int polyvecy_sample_mask(polyvecy *y, uint64_t *norm, const uint8_t *seed, uint16_t *nonce)
 {
-    if (bit_parabola_sample_fixed_ws(y_q13, seed, nonce, scratch) != 0)
-        return -1;
-#if BIT_IMPL_AVX
-    const __m256i half = _mm256_set1_epi32(BIT_PARABOLA_SCALE >> 1);
-    for (int i = 0; i < BIT_PARABOLA_BLOCKS; i++) {
-        for (int j = 0; j < BIT_N; j += 16) {
-            __m256i lo = _mm256_loadu_si256((const __m256i *)&y_q13->coeffs[i][j]);
-            __m256i hi = _mm256_loadu_si256((const __m256i *)&y_q13->coeffs[i][j + 8]);
-            lo = _mm256_srai_epi32(_mm256_add_epi32(lo, half), BIT_PARABOLA_FRAC_BITS);
-            hi = _mm256_srai_epi32(_mm256_add_epi32(hi, half), BIT_PARABOLA_FRAC_BITS);
-            __m256i packed = _mm256_permute4x64_epi64(_mm256_packs_epi32(lo, hi), 0xD8);
-            _mm256_storeu_si256((__m256i *)&y->vec[i].coeffs[j], packed);
-        }
-    }
-#else
-    for (int i = 0; i < BIT_PARABOLA_BLOCKS; i++)
-        for (int j = 0; j < BIT_N; j++)
-            y->vec[i].coeffs[j] = bit_round_q13_to_i16(y_q13->coeffs[i][j]);
-#endif
-    return 0;
+    return bit_direct_sample_mask(y, norm, seed, nonce);
 }
 
 #if BIT_IMPL_AVX
@@ -154,14 +135,4 @@ int check_signature_bounds(const polyvecm1 *z1, const polyveck *h)
 int check_signature_verification_bounds(const polyvecm1 *z1, const polyveck *h)
 {
     return check_signature_bounds_with_limit(z1, h, BIT_Q_HALF);
-}
-
-int polyvecy_sample_mask_q13(polyvecy *y, bit_parabola_fixed *y_q13,
-                             const uint8_t *seed, uint16_t *nonce)
-{
-    if (bit_parabola_sample_fixed(y_q13, seed, nonce) != 0) return -1;
-    for (int i = 0; i < BIT_PARABOLA_BLOCKS; ++i)
-        for (int j = 0; j < BIT_N; ++j)
-            y->vec[i].coeffs[j] = bit_round_q13_to_i16(y_q13->coeffs[i][j]);
-    return 0;
 }

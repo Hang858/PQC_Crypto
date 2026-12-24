@@ -12,18 +12,14 @@
 
 
 static int frodo_op_mul_add(uint16_t acc[8][8], uint16_t x[8][8], uint16_t y[8][8]) {
-    uint16_t z[8][8];
-
-    if (OP_matrix_mul_8x8(z, (const uint16_t (*)[8])x, (const uint16_t (*)[8])y,
-                          (uint16_t)PARAMS_Q) != OP_SUCCESS) {
+    OP_mat8x8_set_q((uint16_t)PARAMS_Q);
+    OP_mat8x8_load(OP_MAT_A, (const uint16_t *)x, 8U);
+    OP_mat8x8_load(OP_MAT_B, (const uint16_t *)y, 8U);
+    OP_mat8x8_start();
+    if (OP_mat8x8_wait() != OP_SUCCESS) {
         return 0;
     }
-
-    for (int i = 0; i < 8; i++) {
-        for (int j = 0; j < 8; j++) {
-            acc[i][j] = (uint16_t)(acc[i][j] + z[i][j]);
-        }
-    }
+    OP_mat8x8_read_c_acc((uint16_t *)acc, 8U);
     return 1;
 }
 
@@ -151,28 +147,18 @@ void frodo_mul_bs(uint16_t *out, const uint16_t *b, const uint16_t *s)
 { // Multiply by s on the right
   // Inputs: b (N_BAR x N), s (N x N_BAR)
   // Output: out = b*s (N_BAR x N_BAR)
-    int block, i, j, k;
-    uint16_t x[8][8];
-    uint16_t y[8][8];
-    uint16_t z[8][8];
-    uint16_t q = (uint16_t)PARAMS_Q;
+    int block, i;
 
     memset(out, 0, PARAMS_NBAR * PARAMS_NBAR * sizeof(uint16_t));
+    OP_mat8x8_set_q((uint16_t)PARAMS_Q);
     for (block = 0; block < PARAMS_N; block += 8) {
-        for (i = 0; i < 8; i++) {
-            for (k = 0; k < 8; k++) {
-                x[i][k] = b[i * PARAMS_N + block + k];
-                y[k][i] = s[i * PARAMS_N + block + k];
-            }
-        }
-        if (OP_matrix_mul_8x8(z, (const uint16_t (*)[8])x, (const uint16_t (*)[8])y, q) != OP_SUCCESS) {
+        OP_mat8x8_load(OP_MAT_A, b + block, (size_t)PARAMS_N);
+        OP_mat8x8_load(OP_MAT_B_T, s + block, (size_t)PARAMS_N);
+        OP_mat8x8_start();
+        if (OP_mat8x8_wait() != OP_SUCCESS) {
             return;
         }
-        for (i = 0; i < 8; i++) {
-            for (j = 0; j < 8; j++) {
-                out[i * PARAMS_NBAR + j] = (uint16_t)(out[i * PARAMS_NBAR + j] + z[i][j]);
-            }
-        }
+        OP_mat8x8_read_c_acc(out, 8U);
     }
     for (i = 0; i < PARAMS_NBAR * PARAMS_NBAR; i++) {
         out[i] = (uint16_t)(out[i] & ((1 << PARAMS_LOGQ) - 1));
@@ -184,28 +170,18 @@ void frodo_mul_add_sb_plus_e(uint16_t *out, const uint16_t *b, const uint16_t *s
 { // Multiply by s on the left
   // Inputs: b (N x N_BAR), s (N_BAR x N), e (N_BAR x N_BAR)
   // Output: out = s*b + e (N_BAR x N_BAR)
-    int block, i, j, k;
-    uint16_t x[8][8];
-    uint16_t y[8][8];
-    uint16_t z[8][8];
-    uint16_t q = (uint16_t)PARAMS_Q;
+    int block, i;
 
     memcpy(out, e, PARAMS_NBAR * PARAMS_NBAR * sizeof(uint16_t));
+    OP_mat8x8_set_q((uint16_t)PARAMS_Q);
     for (block = 0; block < PARAMS_N; block += 8) {
-        for (i = 0; i < 8; i++) {
-            for (k = 0; k < 8; k++) {
-                x[i][k] = s[i * PARAMS_N + block + k];
-                y[k][i] = b[(block + k) * PARAMS_NBAR + i];
-            }
-        }
-        if (OP_matrix_mul_8x8(z, (const uint16_t (*)[8])x, (const uint16_t (*)[8])y, q) != OP_SUCCESS) {
+        OP_mat8x8_load(OP_MAT_A, s + block, (size_t)PARAMS_N);
+        OP_mat8x8_load(OP_MAT_B, b + (size_t)block * PARAMS_NBAR, (size_t)PARAMS_NBAR);
+        OP_mat8x8_start();
+        if (OP_mat8x8_wait() != OP_SUCCESS) {
             return;
         }
-        for (i = 0; i < 8; i++) {
-            for (j = 0; j < 8; j++) {
-                out[i * PARAMS_NBAR + j] = (uint16_t)(out[i * PARAMS_NBAR + j] + z[i][j]);
-            }
-        }
+        OP_mat8x8_read_c_acc(out, 8U);
     }
     for (i = 0; i < PARAMS_NBAR * PARAMS_NBAR; i++) {
         out[i] = (uint16_t)(out[i] & ((1 << PARAMS_LOGQ) - 1));

@@ -3,7 +3,11 @@
 #include "params.h"
 #include "randombytes.h"
 #include "SIG_AlgorithmInstance.h"
+#ifdef BIT_LEGACY_DIRECT
 #define CRYPTO_ALGNAME "BiT-128"
+#else
+#define CRYPTO_ALGNAME BIT_PARAMETER_SET_NAME
+#endif
 #define CRYPTO_PUBLICKEYBYTES BIT_PUBLICKEYBYTES
 #define CRYPTO_SECRETKEYBYTES BIT_SECRETKEYBYTES
 #define CRYPTO_BYTES BIT_SIGNBYTES

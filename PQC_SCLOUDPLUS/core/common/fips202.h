@@ -1,48 +1,31 @@
-#ifndef FIPS202_H
-#define FIPS202_H
+#ifndef SCLOUDPLUS_FIPS202_H
+#define SCLOUDPLUS_FIPS202_H
 
 #include <stddef.h>
 #include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
-#include "operator_interface.h"
-#define SHAKE128_RATE 168
-#define SHAKE256_RATE 136
-#define SHA3_256_RATE 136
-#define SHA3_512_RATE 72
 
-typedef struct
-{
-	uint64_t s[26];
-	unsigned int pos;
-} keccak_state;
+#define SHAKE128_RATE 168u
+#define SHAKE256_RATE 136u
+#define SHA3_512_RATE 72u
+#define SCLOUDPLUS_OP_SHA3_STATE_U64 26u
 
-void shake128_init(keccak_state *state);
-void shake128_absorb(keccak_state *state, const uint8_t *in, size_t inlen);
-void shake128_finalize(keccak_state *state);
-void shake128_squeeze(uint8_t *out, size_t outlen, keccak_state *state);
-void shake128_absorb_once(keccak_state *state, const uint8_t *in, size_t inlen);
-void shake128_squeezeblocks(uint8_t *out, size_t nblocks, keccak_state *state);
-void shake256_init(keccak_state *state);
-void shake256_absorb(keccak_state *state, const uint8_t *in, size_t inlen);
-void shake256_finalize(keccak_state *state);
-void shake256_squeeze(uint8_t *out, size_t outlen, keccak_state *state);
-void shake256_absorb_once(keccak_state *state, const uint8_t *in, size_t inlen);
-void shake256_squeezeblocks(uint8_t *out, size_t nblocks, keccak_state *state);
+typedef struct {
+    uint64_t s[SCLOUDPLUS_OP_SHA3_STATE_U64];
+} scloudplus_xof_state;
+
+void scloudplus_shake_init(scloudplus_xof_state *st, uint8_t alg);
+void scloudplus_shake_absorb(scloudplus_xof_state *st, uint8_t alg, const uint8_t *in, size_t inlen);
+void scloudplus_shake_squeeze(scloudplus_xof_state *st, uint8_t alg, uint8_t *out, size_t outlen);
+
 void shake128(uint8_t *out, size_t outlen, const uint8_t *in, size_t inlen);
 void shake256(uint8_t *out, size_t outlen, const uint8_t *in, size_t inlen);
 
-void scloudplus_F(unsigned char *output, unsigned long long outlen,
-				  const unsigned char *input, unsigned long long inlen);
-void scloudplus_K(unsigned char *output, unsigned long long outlen,
-				  const unsigned char *input, unsigned long long inlen);
-void scloudplus_H(unsigned char *output, const unsigned char *input,
-				  unsigned long long inlen);
-void scloudplus_G(unsigned char *output, const unsigned char *input,
-				  unsigned long long inlen);
-
-void sha3_512(uint8_t h[64], const uint8_t *in, size_t inlen);
-void sha3_256(uint8_t h[32], const uint8_t *in, size_t inlen);
-
+void scloudplus_F(uint8_t *output, size_t outlen, const uint8_t *input, size_t inlen);
+void scloudplus_G(uint8_t *output, const uint8_t *input, size_t inlen);
+void scloudplus_H(uint8_t *output, const uint8_t *input, size_t inlen);
+void scloudplus_K(uint8_t *output, size_t outlen, const uint8_t *input, size_t inlen);
+void scloudplus_K_2(uint8_t *output, size_t outlen,
+                    const uint8_t *in1, size_t in1len,
+                    const uint8_t *in2, size_t in2len);
 
 #endif

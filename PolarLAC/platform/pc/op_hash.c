@@ -300,7 +300,24 @@ static void oph_absorb_once(uint64_t s[25], uint32_t r,
 #define OP_ALG_SHAKE256 4
 #define OP_ALG_SHA3_384   5
  */
+/* Validate the caller-supplied state capacity before reading its contents. */
+static int op_hash_state_ok(uint8_t alg, const void *s, int s_len)
+{
+    size_t required;
+    if (s == NULL || s_len < 0) return 0;
+    switch (alg) {
+    case OP_ALG_SHA256: required = sizeof(SHA256_CTX); break;
+    case OP_ALG_SM3: required = sizeof(SM3_STATE); break;
+    case OP_ALG_SHAKE128: case OP_ALG_SHAKE256:
+    case OP_ALG_SHA3_256: case OP_ALG_SHA3_384: case OP_ALG_SHA3_512:
+        required = OP_STATE_SIZE_SHA3; break;
+    default: return 0;
+    }
+    return (size_t)s_len >= required;
+}
+
 int32_t OP_hash_init(uint8_t alg, void *s, int32_t s_len) {
+    if (!op_hash_state_ok(alg, s, s_len)) return OP_FAILURE;
     switch (alg)
     {
     case OP_ALG_SHA256:
@@ -332,7 +349,10 @@ int32_t OP_hash_init(uint8_t alg, void *s, int32_t s_len) {
 }
 
 int32_t OP_hash_absorb(uint8_t alg, void *s, int32_t s_len, const void *input, int32_t input_len) {
+    if (!op_hash_state_ok(alg, s, s_len) || input_len < 0 ||
+        (input == NULL && input_len != 0)) return OP_FAILURE;
     (void)s_len;
+    if (input_len == 0 && (alg == OP_ALG_SHA256 || alg == OP_ALG_SM3)) return OP_SUCCESS;
     if (alg == OP_ALG_SHA256) {
         SHA256_CTX *state = (SHA256_CTX *)s;
         SHA256_Update(state, input, input_len);
@@ -349,6 +369,7 @@ int32_t OP_hash_absorb(uint8_t alg, void *s, int32_t s_len, const void *input, i
         if (get_alg_params(alg, &rate, &padding) != 0) return -1;
         
         uint32_t pos = GET_POS(state);
+        if (IS_FINALIZED(state) || pos >= rate) return OP_FAILURE;
         pos = oph_absorb(state, pos, rate, (const uint8_t*)input, input_len);
         SET_POS(state, pos);
         return 0;
@@ -356,6 +377,11 @@ int32_t OP_hash_absorb(uint8_t alg, void *s, int32_t s_len, const void *input, i
 }
 
 int32_t OP_hash_squeeze(uint8_t alg, void *s, int32_t s_len, void *output, int32_t output_len) {
+    if (!op_hash_state_ok(alg, s, s_len) || output_len < 0 ||
+        (output == NULL && output_len != 0)) return OP_FAILURE;
+    if ((alg == OP_ALG_SHA256 || alg == OP_ALG_SM3) && output_len != 32)
+        return OP_FAILURE;
+    if (output_len == 0) return OP_SUCCESS;
     (void)s_len;
     if (alg == OP_ALG_SHA256) {
         SHA256_CTX *state = (SHA256_CTX *)s;
@@ -375,6 +401,7 @@ int32_t OP_hash_squeeze(uint8_t alg, void *s, int32_t s_len, void *output, int32
         if (get_alg_params(alg, &rate, &padding) != 0) return -1;
 
         uint32_t pos = GET_POS(state);
+        if (pos > rate) return OP_FAILURE;
         if (!IS_FINALIZED(state)) {
             ((uint8_t *)state)[pos] ^= padding;
             ((uint8_t *)state)[rate - 1] ^= 0x80;

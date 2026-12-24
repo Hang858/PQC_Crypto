@@ -2,3 +2,6 @@ platform/pc/build*/
 platform/pc/cmake-build*/
 __pycache__/
 *.pyc
+platform/scm605/build*/
+platform/scm605/cmake-build*/
+platform/ts300v/build-*/

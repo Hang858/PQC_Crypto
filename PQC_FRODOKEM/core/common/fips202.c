@@ -129,7 +129,7 @@ void shake256_squeezeblocks(uint8_t *output, size_t nblocks, shake256ctx *state)
  **************************************************/
 
 void shake128(uint8_t *output, size_t outlen, const uint8_t *input, size_t inlen) {
-    OP_hash(OP_ALG_SHAKE128, OP_MODE_NORMAL, (int)outlen, (void*)input, (int)inlen, 0, output);
+    OP_hash(OP_ALG_SHAKE128, output, (int)outlen, input, (int)inlen);
 }
 
 /*************************************************
@@ -144,7 +144,7 @@ void shake128(uint8_t *output, size_t outlen, const uint8_t *input, size_t inlen
  **************************************************/
 
 void shake256(uint8_t *output, size_t outlen, const uint8_t *input, size_t inlen) {
-    OP_hash(OP_ALG_SHAKE256, OP_MODE_NORMAL, (int)outlen, (void*)input, (int)inlen, 0, output);
+    OP_hash(OP_ALG_SHAKE256, output, (int)outlen, input, (int)inlen);
 }
 
 void sha3_256_inc_init(sha3_256incctx *state) {
@@ -169,7 +169,7 @@ void sha3_256_inc_finalize(uint8_t *output, sha3_256incctx *state) {
  *              - size_t inlen:   length of input in bytes
  **************************************************/
 void sha3_256(uint8_t *output, const uint8_t *input, size_t inlen) {
-    OP_hash(OP_ALG_SHA3_256, OP_MODE_NORMAL, 32, (void*)input, (int)inlen, 0, output);
+    OP_hash(OP_ALG_SHA3_256, output, 32, input, (int)inlen);
 }
 
 void sha3_384_inc_init(sha3_384incctx *state) {
@@ -194,7 +194,7 @@ void sha3_384_inc_finalize(uint8_t *output, sha3_384incctx *state) {
  *              - size_t inlen:   length of input in bytes
  **************************************************/
 void sha3_384(uint8_t *output, const uint8_t *input, size_t inlen) {
-    OP_hash(OP_ALG_SHA3_384, OP_MODE_NORMAL, 48, (void*)input, (int)inlen, 0, output);
+    OP_hash(OP_ALG_SHA3_384, output, 48, input, (int)inlen);
 }
 
 void sha3_512_inc_init(sha3_512incctx *state) {
@@ -219,5 +219,5 @@ void sha3_512_inc_finalize(uint8_t *output, sha3_512incctx *state) {
  *              - size_t inlen:   length of input in bytes
  **************************************************/
 void sha3_512(uint8_t *output, const uint8_t *input, size_t inlen) {
-    OP_hash(OP_ALG_SHA3_512, OP_MODE_NORMAL, 64, (void*)input, (int)inlen, 0, output);
+    OP_hash(OP_ALG_SHA3_512, output, 64, input, (int)inlen);
 }
